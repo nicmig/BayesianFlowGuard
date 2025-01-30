@@ -1,3 +1,4 @@
+# Copyright (C) 2025 Niclas Flehmig <niclas.flehmig@ntnu.no>
 # Copyright (C) 2023 Maxime Robeyns <dev@maximerobeyns.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -249,11 +250,11 @@ class DiscreteBFN(nn.Module):
 
     def __init__(
         self,
-        dim: Union[Tuple[int], int],
-        K: int,
+        dim: Union[Tuple[int], int], # dimension of input
+        K: int, # number of classes
         net: DiscreteBFNetwork,
         *,
-        beta_1: float = 0.2,
+        beta_1: float = 0.2, # beta of the accuracy schedule
         device_str: str = "cpu",
         dtype_str: str = "float32",
         eps: float = 1e-9,
@@ -262,8 +263,8 @@ class DiscreteBFN(nn.Module):
         Bayesian flow network for discrete data.
         """
         super().__init__()
-        self.device = t.device(device_str)
-        self.dtype = str_to_torch_dtype(dtype_str)
+        self.device = t.device(device_str) # move to device
+        self.dtype = str_to_torch_dtype(dtype_str) # convert string into the desired torch dtype
         self.dim = dim if isinstance(dim, Tuple) else (dim,)
         self.K = K
         assert beta_1 > 0.0, "beta_1 must be positive"
@@ -272,11 +273,11 @@ class DiscreteBFN(nn.Module):
         dtype_eps = t.finfo(self.dtype).eps
         self.eps = eps if eps < dtype_eps else dtype_eps
 
-        self.net = net.to(self.device, self.dtype)
+        self.net = net.to(self.device, self.dtype) # move BFN to device and set the right dtype
         self.net.train()
 
         # Assert that the network has the right dimensions
-        bs = 16
+        bs = 16 # batch size
         test_batch = t.randn(
             (bs, *self.dim, K), device=self.device, dtype=self.dtype
         )
@@ -294,7 +295,7 @@ class DiscreteBFN(nn.Module):
 
     def discrete_output_probs(
         self,
-        theta: Tensor["B", "D", "K", bool],
+        theta: Tensor["B", "D", "K", bool], # probability for each class
         time: Tensor["B"],
         cond: Optional[Tensor["B", "C"]] = None,
         cond_scale: Optional[float] = None,
@@ -317,13 +318,13 @@ class DiscreteBFN(nn.Module):
         else:
             psi = self.net(theta, time.view(-1))
         assert psi.shape == theta.shape
-        if psi.size(-1) == 1:
+        if psi.size(-1) == 1: # this is for binary data where only the probability for k=1 is fed into the neural network
             # Handle Bernoulli parameters separately
             p1 = t.sigmoid(psi)
-            probs = t.cat((p1, 1 - p1), -1)
+            probs = t.cat((p1, 1 - p1), -1) # prob of k=2 is simply 1-p1
         else:
             probs = t.softmax(psi, -1)
-        assert t.allclose(probs.sum(-1), t.ones_like(probs[..., 0]))
+        assert t.allclose(probs.sum(-1), t.ones_like(probs[..., 0])) # ensure that sum of probabilities is 1
         return probs
 
     def loss(
@@ -386,15 +387,18 @@ class DiscreteBFN(nn.Module):
         out_probs = self.discrete_output_probs(
             theta, time, cond, cond_scale, rescaled_phi
         )
-        alpha = beta_1 * (2 * i - 1) / n**2
+        alpha = beta_1 * ((2 * i - 1) / n**2)
         y_mean = alpha.view(-1, 1, 1) * (self.K * e_x - 1)
+        ### IF THERE IS A MISTAKE THEN HERE I GUESS ###
         y_std = (alpha * self.K).view(-1, 1, 1).sqrt()
-        y_dist = Normal(y_mean, y_std)
+        y_dist = Normal(y_mean, y_std) # sender distribution
         y_samples = y_dist.sample((1,)).squeeze(0)
         y_lp = y_dist.log_prob(y_samples)
-        l1 = y_lp.sum(-1).sum(-1)
-        l2 = (out_probs * y_lp.exp()).sum(-1).log().sum(-1)
-        loss = n * (l1 - l2)
+        #l1 = y_lp.sum(-1).sum(-1)
+        #l2 = (out_probs * y_lp.exp()).sum(-1).log().sum(-1)
+        receiver_dist = out_probs * y_dist # noise times sender distribution which is the receiver distribution
+        l2 = receiver_dist.log_prob(y_samples)
+        loss = n * (y_lp - l2).sum(-1).sum(-1)
         return loss
 
     @t.inference_mode()
