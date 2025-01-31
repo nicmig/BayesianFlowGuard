@@ -379,7 +379,8 @@ class DiscreteBFN(nn.Module):
         i = t.randint(1, n + 1, (x.size(0),)).to(x.device)
         time = (i - 1) / n
         beta = beta_1 * time.pow(2.0)
-        e_x = F.one_hot(x, num_classes=self.K).float()
+        x = x.flatten(start_dim=1)
+        e_x = F.one_hot(x.to(dtype=t.int64), num_classes=self.K).float()
         mean = beta.view(-1, 1, 1) * (self.K * e_x - 1)
         std = (beta * self.K).view(-1, 1, 1).sqrt()
         yp_samples = mean + std * t.randn_like(mean)
@@ -394,11 +395,13 @@ class DiscreteBFN(nn.Module):
         y_dist = Normal(y_mean, y_std) # sender distribution
         y_samples = y_dist.sample((1,)).squeeze(0)
         y_lp = y_dist.log_prob(y_samples)
-        #l1 = y_lp.sum(-1).sum(-1)
+        l1 = y_lp.sum(-1).sum(-1)
         #l2 = (out_probs * y_lp.exp()).sum(-1).log().sum(-1)
-        receiver_dist = out_probs * y_dist # noise times sender distribution which is the receiver distribution
-        l2 = receiver_dist.log_prob(y_samples)
-        loss = n * (y_lp - l2).sum(-1).sum(-1)
+        receiver_dist = (out_probs * y_samples).sum(-1) # noise times sender distribution which is the receiver distribution and then summed up over classes k
+        log_receiver = t.log(receiver_dist) # ln over the receiver distribution
+        l2 = log_receiver.sum(-1) # sum over the dimensions
+        #l2 = receiver_dist.log_prob(y_samples)
+        loss = n * (l1 - l2)
         return loss
 
     @t.inference_mode()
