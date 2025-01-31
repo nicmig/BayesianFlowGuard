@@ -109,7 +109,7 @@ class LinearNetwork(BFNetwork):
             cond_dim: dimension of conditioning information
             cond_drop_prob: probability of dropping conditioning info out
                 during classifier-free guidance
-            sin_dim: simusoidal time embedding dims
+            sin_dim: sinusoidal time embedding dims
             time_dim: time embedding dimension
             random_time_emb: use random (True) or learned (False) time embedding
             dropout_p: dropout used in network
