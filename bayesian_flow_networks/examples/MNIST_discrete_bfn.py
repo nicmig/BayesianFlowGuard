@@ -26,18 +26,21 @@ import matplotlib.pyplot as plt
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader
 
-from torch_bfn import Unet, DiscreteBFN
+from torch_bfn.networks import Unet, DiscreteLinearNet
+from torch_bfn.bfn import DiscreteBFN
 from torch_bfn.utils import str_to_torch_dtype, EMA
 
 
 def get_mnist() -> DataLoader:
     cuda_kwargs = {"num_workers": 1, "pin_memory": True, "shuffle": True}
-    train_kwargs = cuda_kwargs | {"batch_size": 128}
+    train_kwargs = cuda_kwargs | {"batch_size": 16}
 
     transform = transforms.Compose(
         [
             transforms.ToTensor(),
-            transforms.Normalize((0.0,), (1.0,)),
+            transforms.Lambda(
+                lambda x: (x > 0.5).to(t.int64)
+            ),  # binarize the images
         ]
     )
 
@@ -45,6 +48,12 @@ def get_mnist() -> DataLoader:
     train_set = datasets.MNIST(
         dset_path, train=True, download=True, transform=transform
     )
+     # Ensure labels are long tensors
+    train_set.targets = train_set.targets.long()
+    
+    # Add type verification
+    assert train_set.targets.dtype == t.int64, f"Labels must be long, got {train_set.targets.dtype}"
+
     train_loader = DataLoader(train_set, **train_kwargs)
     return train_loader
 
@@ -56,12 +65,16 @@ def dcn(x: t.Tensor) -> np.ndarray:
 def plot_samples(samples: t.Tensor, fpath: str = "outputs/mnist_samples.png"):
     n = len(samples)
     fig, ax = plt.subplots(1, n, figsize=(n * 4, 4), dpi=150)
-    for i in range(n):
-        ax[i].imshow(dcn(samples[i]))
+    if n ==1:
+        ax.imshow(dcn(samples[0]))
+    else:
+        for i in range(n):
+            ax[i].imshow(dcn(samples[i]))
+    
     os.makedirs(os.path.dirname(fpath), exist_ok=True)
     plt.tight_layout()
     plt.savefig(fpath)
-    # plt.show()
+    #plt.show()
     plt.close()
 
 
@@ -88,7 +101,7 @@ def train(
             X, y = batch
             X, y = X.to(device, dtype), y.to(device)
             # loss = model.loss(X, y, sigma_1=1e-3).mean()
-            loss = model.discrete_loss(X, y, sigma_1=0.01, n=30).mean()
+            loss = model.discrete_loss(X, y, beta_1=0.01, n=30).mean()
             opt.zero_grad()
             loss.backward()
             t.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -101,7 +114,7 @@ def train(
             sample_classes = t.arange(10, device=device)
             samples = model.sample(
                 1,
-                sigma_1=1e-5,
+                beta_1=1e-5,
                 n_timesteps=20,
                 cond=sample_classes,
                 cond_scale=7.0,
@@ -112,29 +125,28 @@ def train(
 if __name__ == "__main__":
 
     train_loader = get_mnist()
-    device = "cuda:0"
+    device = "cpu"
     dtype = "float32"
 
-    net = Unet(
-        dim=256,
-        channels=1,
-        dim_mults=[1, 2, 2],
-        num_classes=10,
-        cond_drop_prob=0.5,
-        flash_attn=True,
+    net = DiscreteLinearNet(
+        dim=784, # number of pixel e.g. 28x28
+        K=2,
+        hidden_dims=[784, 784],
+        dropout_p=0.1,
     )
 
     model = DiscreteBFN(
         dim=(1, 28, 28),
+        K=2,
         net=net,
+        beta_1=0.1,
         device_str=device,
         dtype_str=dtype,
     )
 
-    sample_classes = t.arange(10, device=t.device(device))
+    #sample_classes = t.arange(10, device=t.device(device))
     samples = model.sample(
-        1, sigma_1=1e-5, n_timesteps=20, cond=sample_classes, cond_scale=7.0
-    ).squeeze(1)
+        1, beta_1=1e-5, n_timesteps=20).squeeze(1)
     plot_samples(samples, "outputs/initial_mnist_samples.png")
 
     train(
@@ -145,6 +157,5 @@ if __name__ == "__main__":
     )
 
     samples = model.sample(
-        1, sigma_1=1e-5, n_timesteps=20, cond=sample_classes, cond_scale=7.0
-    ).squeeze(1)
+        1, beta_1=1e-5, n_timesteps=20).squeeze(1)
     plot_samples(samples, "outputs/final_mnist_samples.png")
