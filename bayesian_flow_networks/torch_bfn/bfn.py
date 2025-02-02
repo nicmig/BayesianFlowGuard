@@ -287,8 +287,13 @@ class DiscreteBFN(nn.Module):
             classes = t.randint(0, net.cond_dim, (bs, 1), device=self.device)
         else:
             classes = None
-        out = self.net(test_batch, test_time, classes)
-        assert out.shape == (bs, *self.dim, self.K)
+        # when we work with binary data the input and output of our network is just k=1 and then with the probability of k=1 the probability of k=2 is inferred
+        if self.K == 2:
+            out = self.net(test_batch[..., 0].unsqueeze(-1), test_time, classes)
+            assert out.shape == (bs, *self.dim, 1)
+        else:
+            out = self.net(test_batch, test_time, classes)
+            assert out.shape == (bs, *self.dim, self.K)
 
     def _pad_to_dim(self, a: Tensor["B"]) -> Tensor["B", "1*dim"]:
         return a.view(a.shape[0], *((1,) * len(self.dim)))
@@ -303,21 +308,38 @@ class DiscreteBFN(nn.Module):
     ) -> Tensor["B", "D", "K"]:
         """Returns the probs (not distribution) of the output distribution."""
         assert (time >= 0).all() and (time <= 1).all()
-        # assert theta
-        if cond is not None:
-            if exists(cond_scale) or exists(rescaled_phi):
-                psi = self.net.forward_with_cond_scale(
-                    theta,
+        # assert theta depending on the number of classes
+        if self.K == 2:
+            if cond is not None:
+                if exists(cond_scale) or exists(rescaled_phi):
+                    psi = self.net.forward_with_cond_scale(
+                    theta[..., 0].unsqueeze(-1),
                     time.view(-1),
                     cond,
                     cond_scale=default(cond_scale, 1.0),
                     rescaled_phi=default(rescaled_phi, 0.0),
-                )
+                    )
+                else:
+                        psi = self.net(theta[..., 0].unsqueeze(-1), time.view(-1), cond)         
             else:
-                psi = self.net(theta, time.view(-1), cond)
+                    psi = self.net(theta[..., 0].unsqueeze(-1), time.view(-1))
+            assert psi.shape == theta[..., 0].unsqueeze(-1).shape
         else:
-            psi = self.net(theta, time.view(-1))
-        assert psi.shape == theta.shape
+            if cond is not None:
+                if exists(cond_scale) or exists(rescaled_phi):
+                    psi = self.net.forward_with_cond_scale(
+                        theta,
+                        time.view(-1),
+                        cond,
+                        cond_scale=default(cond_scale, 1.0),
+                        rescaled_phi=default(rescaled_phi, 0.0),
+                    )
+                else:
+                    psi = self.net(theta, time.view(-1), cond)
+            else:
+                psi = self.net(theta, time.view(-1))
+            assert psi.shape == theta.shape
+    
         if psi.size(-1) == 1: # this is for binary data where only the probability for k=1 is fed into the neural network
             # Handle Bernoulli parameters separately
             p1 = t.sigmoid(psi)
@@ -344,7 +366,8 @@ class DiscreteBFN(nn.Module):
 
         time = t.rand((x.size(0),), device=x.device, dtype=self.dtype)
         beta = beta_1 * time.pow(2.0)
-        e_x = F.one_hot(x, num_classes=self.K).float()
+        x = x.flatten(start_dim=1)
+        e_x = F.one_hot(x.long(), num_classes=self.K).float()
         mean = beta.view(-1, 1, 1) * (self.K * e_x - 1)
         std = (beta * self.K).view(-1, 1, 1).sqrt()
         y_samples = mean + std * t.randn_like(mean)
@@ -352,6 +375,7 @@ class DiscreteBFN(nn.Module):
         out_probs = self.discrete_output_probs(
             theta, time, cond, cond_scale, rescaled_phi
         )
+        # maybe this is wrong as well should be e_x - out_probs*e_k
         diff = (e_x - out_probs).pow(2.0)
         loss = self.K * beta_1 * time[:, None, None] * diff
         return loss
@@ -372,36 +396,35 @@ class DiscreteBFN(nn.Module):
         """
         beta_1 = default(beta_1, self.beta_1)
         assert beta_1 > 0.0
-        assert (x >= 0).all() and (
-            x < self.K
-        ).all(), f"x must contain class labels between 0 and {self.K}"
+        assert (x >= 0).all() and (x < self.K).all(), f"x must contain class labels between 0 and {self.K}"
 
         i = t.randint(1, n + 1, (x.size(0),)).to(x.device)
         time = (i - 1) / n
         beta = beta_1 * time.pow(2.0)
-        x = x.flatten(start_dim=1)
-        e_x = F.one_hot(x.to(dtype=t.int64), num_classes=self.K).float()
-        mean = beta.view(-1, 1, 1) * (self.K * e_x - 1)
+        target = x.flatten(start_dim=1)
+        e_x = F.one_hot(target.long(), num_classes=self.K).float()
+        mean = beta.view(-1, 1, 1) * ((self.K * e_x) - 1)
         std = (beta * self.K).view(-1, 1, 1).sqrt()
         yp_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(yp_samples, -1)
-        out_probs = self.discrete_output_probs(
-            theta, time, cond, cond_scale, rescaled_phi
-        )
+        out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi) # probability of the output_params
+        # we want a mixed distribution of the predicted noise from our network and our current guess for the distribution 
         alpha = beta_1 * ((2 * i - 1) / n**2)
-        y_mean = alpha.view(-1, 1, 1) * (self.K * e_x - 1)
-        ### IF THERE IS A MISTAKE THEN HERE I GUESS ###
-        y_std = (alpha * self.K).view(-1, 1, 1).sqrt()
-        y_dist = Normal(y_mean, y_std) # sender distribution
-        y_samples = y_dist.sample((1,)).squeeze(0)
-        y_lp = y_dist.log_prob(y_samples)
-        l1 = y_lp.sum(-1).sum(-1)
-        #l2 = (out_probs * y_lp.exp()).sum(-1).log().sum(-1)
-        receiver_dist = (out_probs * y_samples).sum(-1) # noise times sender distribution which is the receiver distribution and then summed up over classes k
-        log_receiver = t.log(receiver_dist) # ln over the receiver distribution
-        l2 = log_receiver.sum(-1) # sum over the dimensions
-        #l2 = receiver_dist.log_prob(y_samples)
-        loss = n * (l1 - l2)
+
+        # getting the receiver distribution
+        receiver_categorical = Categorical(probs=out_probs.unsqueeze(-2))
+        classes = t.arange(self.K, device=self.device).long().unsqueeze(0).unsqueeze(0)
+        e_x_receiver = F.one_hot(classes, num_classes=self.K).float()
+        receiver_comp = Normal((alpha.view(-1, 1, 1, 1) * ((self.K * e_x_receiver) - 1)), (alpha.view(-1, 1, 1, 1) * self.K).sqrt())
+        receiver_dist = t.distributions.MixtureSameFamily(receiver_categorical, receiver_comp)
+        
+        # getting the send distribution
+        y_mean = alpha.view(-1, 1, 1, 1) * (self.K * e_x.unsqueeze(1) - 1)
+        y_std = (alpha * self.K).view(-1, 1, 1, 1).sqrt()
+        sender_dist = Normal(y_mean, y_std) # sender distribution
+
+        y_samples = sender_dist.sample((1,)).squeeze(0)
+        loss = n * (sender_dist.log_prob(y_samples) - receiver_dist.log_prob(y_samples)).mean(0).sum(-1).mean()
         return loss
 
     @t.inference_mode()
@@ -427,9 +450,7 @@ class DiscreteBFN(nn.Module):
         for i in range(1, n_timesteps + 1):
             time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
             time = self._pad_to_dim(time)
-            out_probs = self.discrete_output_probs(
-                theta, time, cond, cond_scale, rescaled_phi
-            )
+            out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
             out_dist = Categorical(probs=out_probs)
             k_samples = out_dist.sample((1,)).squeeze(0)
             alpha = b1 * ((2 * i - 1) / n_timesteps**2)
