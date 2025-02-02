@@ -229,17 +229,30 @@ class DiscreteLinearNet(LinearNetwork):
             random_time_emb: use random (True) or learned (False) time embedding
             dropout_p: dropout used in network
         """
-        LinearNetwork.__init__(
-            self,
-            dim * K,
-            hidden_dims,
-            cond_dim,
-            cond_drop_prob,
-            sin_dim,
-            time_dim,
-            random_time_emb,
-            dropout_p,
-        )
+        if K == 2:
+            LinearNetwork.__init__(
+                self,
+                dim * 1, # even tho k=2 we only feed k=1 into the network and infer the probs for k=2 afterwards
+                hidden_dims,
+                cond_dim,
+                cond_drop_prob,
+                sin_dim,
+                time_dim,
+                random_time_emb,
+                dropout_p,
+            )
+        else:
+            LinearNetwork.__init__(
+                self,
+                dim * K,
+                hidden_dims,
+                cond_dim,
+                cond_drop_prob,
+                sin_dim,
+                time_dim,
+                random_time_emb,
+                dropout_p,
+            )
 
     def forward(
         self,
