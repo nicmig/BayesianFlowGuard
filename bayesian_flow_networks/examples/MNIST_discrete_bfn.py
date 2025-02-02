@@ -100,8 +100,8 @@ def train(
         for batch in train_loader:
             X, y = batch
             X, y = X.to(device, dtype), y.to(device)
-            # loss = model.loss(X, y, sigma_1=1e-3).mean()
-            loss = model.discrete_loss(X, y, beta_1=0.01, n=30).mean()
+            #loss = model.loss(X, y, beta_1=0.01).mean()
+            loss = model.discrete_loss(X, y, beta_1=0.01, n=30)
             opt.zero_grad()
             loss.backward()
             t.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -111,13 +111,11 @@ def train(
         if epoch % 1 == 0:
             assert loss is not None
             print(loss.item())
-            sample_classes = t.arange(10, device=device)
+            #sample_classes = t.arange(10, device=device)
             samples = model.sample(
                 1,
                 beta_1=1e-5,
-                n_timesteps=20,
-                cond=sample_classes,
-                cond_scale=7.0,
+                n_timesteps=20
             ).squeeze(1)
             plot_samples(samples, f"outputs/mnist_samples_{epoch:03d}.png")
 
@@ -125,13 +123,13 @@ def train(
 if __name__ == "__main__":
 
     train_loader = get_mnist()
-    device = "cpu"
+    device = "cuda:0"
     dtype = "float32"
 
     net = DiscreteLinearNet(
         dim=784, # number of pixel e.g. 28x28
         K=2,
-        hidden_dims=[784, 784],
+        hidden_dims=[128, 128],
         dropout_p=0.1,
     )
 
