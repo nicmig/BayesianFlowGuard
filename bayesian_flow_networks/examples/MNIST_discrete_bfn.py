@@ -62,7 +62,7 @@ def dcn(x: t.Tensor) -> np.ndarray:
     return x.squeeze(0).detach().cpu().numpy()
 
 
-def plot_samples(samples: t.Tensor, fpath: str = "outputs/mnist_samples.png"):
+def plot_samples(samples: t.Tensor, fpath: str = "bayesian_flow_networks/outputs/mnist_samples.png"):
     n = len(samples)
     fig, ax = plt.subplots(1, n, figsize=(n * 4, 4), dpi=150)
     if n ==1:
@@ -117,7 +117,7 @@ def train(
                 beta_1=1e-5,
                 n_timesteps=20
             ).squeeze(1)
-            plot_samples(samples, f"outputs/mnist_samples_{epoch:03d}.png")
+            plot_samples(samples, f"bayesian_flow_networks/outputs/mnist_samples_{epoch:03d}.png")
 
 
 if __name__ == "__main__":
@@ -126,11 +126,17 @@ if __name__ == "__main__":
     device = "cuda:0"
     dtype = "float32"
 
-    net = DiscreteLinearNet(
+    """net = DiscreteLinearNet(
         dim=784, # number of pixel e.g. 28x28
         K=2,
         hidden_dims=[128, 128],
         dropout_p=0.1,
+    )"""
+
+    net = Unet(
+        dim=784,
+        channels=1,
+        flash_attn=True,
     )
 
     model = DiscreteBFN(
@@ -145,7 +151,7 @@ if __name__ == "__main__":
     #sample_classes = t.arange(10, device=t.device(device))
     samples = model.sample(
         1, beta_1=1e-5, n_timesteps=20).squeeze(1)
-    plot_samples(samples, "outputs/initial_mnist_samples.png")
+    plot_samples(samples, "bayesian_flow_networks/outputs/initial_mnist_samples.png")
 
     train(
         model,
@@ -156,4 +162,4 @@ if __name__ == "__main__":
 
     samples = model.sample(
         1, beta_1=1e-5, n_timesteps=20).squeeze(1)
-    plot_samples(samples, "outputs/final_mnist_samples.png")
+    plot_samples(samples, "bayesian_flow_networks/outputs/final_mnist_samples.png")
