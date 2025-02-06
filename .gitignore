@@ -1,0 +1,5 @@
+.devcontainer
+**/*.egg-info
+**/__pycache__
+**/outputs
+**/assets/pretrained_models
