@@ -364,21 +364,22 @@ class DiscreteBFN(nn.Module):
             x < self.K
         ).all(), f"x must contain class labels between 0 and {self.K}"
 
+        # the action starte here
         time = t.rand((x.size(0),), device=x.device, dtype=self.dtype)
-        beta = beta_1 * time.pow(2.0)
+        beta_t = beta_1 * time.pow(2.0)
         x = x.flatten(start_dim=1)
+        alpha_t = 2 * beta_1 * time
         e_x = F.one_hot(x.long(), num_classes=self.K).float()
-        mean = beta.view(-1, 1, 1) * (self.K * e_x - 1)
-        std = (beta * self.K).view(-1, 1, 1).sqrt()
+        mean = beta_t.view(-1, 1, 1) * (self.K * e_x - 1)
+        std = (beta_t * self.K).view(-1, 1, 1).sqrt()
         y_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(y_samples, -1)
-        out_probs = self.discrete_output_probs(
-            theta, time, cond, cond_scale, rescaled_phi
-        )
-        # maybe this is wrong as well should be e_x - out_probs*e_k
-        diff = (e_x - out_probs).pow(2.0)
-        loss = self.K * beta_1 * time[:, None, None] * diff
-        return loss
+        out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+        diff = (e_x - out_probs).pow(2.0).sum(-1).sqrt()
+        # a new updated loss based on a new publication https://www.biorxiv.org/content/10.1101/2024.09.24.614734v1
+        loss = ((alpha_t.unsqueeze(-1)/2) * diff).mean(1, keepdims=True) # (batch_size, 1)
+        # loss = self.K * beta_1 * time[:, None, None] * diff
+        return loss.mean()
 
     def discrete_loss(
         self,
@@ -424,8 +425,8 @@ class DiscreteBFN(nn.Module):
         sender_dist = Normal(y_mean, y_std) # sender distribution
 
         y_samples = sender_dist.sample((1,)).squeeze(0)
-        loss = n * (sender_dist.log_prob(y_samples) - receiver_dist.log_prob(y_samples)).mean(0).sum(-1).mean()
-        return loss
+        loss = n * (sender_dist.log_prob(y_samples) - receiver_dist.log_prob(y_samples)).mean(0).sum(-1).mean(1, keepdims=True)
+        return loss.mean()
 
     @t.inference_mode()
     def sample(
@@ -436,6 +437,7 @@ class DiscreteBFN(nn.Module):
         cond: Optional[Tensor["Y", "C"]] = None,
         cond_scale: Optional[float] = None,
         rescaled_phi: Optional[float] = None,
+        sampling_strategy: str = "default",
     ) -> Union[Tensor["n_samples", "dim"], Tensor["n_samples", "Y", "dim"]]:
         if exists(cond):
             if cond.ndim == 1:
@@ -446,24 +448,45 @@ class DiscreteBFN(nn.Module):
         self.net.eval()
         tkwargs = {"device": self.device, "dtype": self.dtype}
         b1 = t.tensor((default(beta_1, self.beta_1),), **tkwargs)
-        theta = t.full((n_samples, *self.dim, self.K), 1 / self.K, **tkwargs)
-        for i in range(1, n_timesteps + 1):
-            time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
-            time = self._pad_to_dim(time)
+        if sampling_strategy == "default":
+            theta = t.full((n_samples, *self.dim, self.K), 1 / self.K, **tkwargs)
+            for i in range(1, n_timesteps + 1):
+                time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
+                time = self._pad_to_dim(time)
+                out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                out_dist = Categorical(probs=out_probs)
+                k_samples = out_dist.sample((1,)).squeeze(0)
+                alpha = b1 * ((2 * i - 1) / n_timesteps**2)
+                e_k = F.one_hot(k_samples, num_classes=self.K).float()
+                std = (alpha * self.K).sqrt()
+                y = alpha * (self.K * e_k - 1) + std * t.randn_like(std)
+                theta_prime = y.exp() * theta
+                theta = t.softmax(theta_prime, -1)
+            out_probs = self.discrete_output_probs(
+                theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi
+            )
+            #samples = Categorical(out_probs).sample((1,)).squeeze(0)
+            out_sample = t.argmax(out_probs, axis=-1)
+        elif sampling_strategy == "ODE":
+            z = t.randn((n_samples, *self.dim, self.K), **tkwargs) # probably adjust dimensions
+            y_0 = t.zeros((n_samples, *self.dim, self.K), **tkwargs)
+            for i in range(n_timesteps + 1):
+                time = t.tensor((i / n_timesteps,), **tkwargs)
+                time = self._pad_to_dim(time)
+                s = t.tensor(((i + 1) / n_timesteps,), **tkwargs)
+                if i == 0:
+                    theta = t.softmax(y_0, axis=-1)
+                else:
+                    theta = t.softmax(y, axis=-1)
+                out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                beta_s = beta_1 * s ** 2.0
+                y = beta_s * (self.K * out_probs -1) + t.sqrt(self.K * beta_s) * z
+            
+            theta = t.softmax(y, axis=-1)
             out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
-            out_dist = Categorical(probs=out_probs)
-            k_samples = out_dist.sample((1,)).squeeze(0)
-            alpha = b1 * ((2 * i - 1) / n_timesteps**2)
-            e_k = F.one_hot(k_samples, num_classes=self.K).float()
-            std = (alpha * self.K).sqrt()
-            y = alpha * (self.K * e_k - 1) + std * t.randn_like(std)
-            theta_prime = y.exp() * theta
-            theta = t.softmax(theta_prime, -1)
-        out_probs = self.discrete_output_probs(
-            theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi
-        )
-        samples = Categorical(out_probs).sample((1,)).squeeze(0)
+            out_sample = t.argmax(out_probs, axis=-1)
+
         self.net.train()
         if exists(cond):
-            samples = samples.view(n_cond, n_samples, *samples.shape[1:])
-        return samples
+            out_sample = out_sample.view(n_cond, n_samples, *out_sample.shape[1:])
+        return out_sample
