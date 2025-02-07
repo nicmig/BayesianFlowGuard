@@ -288,6 +288,7 @@ class Unet(BFNetwork):
         dim: int,
         dim_mults: list[int] = [1, 2, 2],
         channels: int = 3,
+        image_size: int = 28,
         init_dim: Optional[int] = None,
         out_dim: Optional[int] = None,
         num_classes: Optional[int] = None,
@@ -305,6 +306,7 @@ class Unet(BFNetwork):
 
         # Set up dimensions
         self.channels = channels
+        self.image_size = image_size
         self.init_dim = default(init_dim, dim)
         self.out_dim = default(out_dim, channels)
         self.init_conv = nn.Conv2d(channels, self.init_dim, 7, padding=3)
@@ -454,6 +456,7 @@ class Unet(BFNetwork):
     ) -> Tensor["B", "D"]:
         batch, device = x.shape[0], x.device
 
+        x = x.reshape(x.size(0), self.channels, self.image_size, self.image_size)
         # Handle conditoning information
 
         if self.is_conditional_model:
