@@ -10,8 +10,8 @@
     "runArgs": [
         "--gpus=all",
         "--name=BFG",
-        "--memory=12g",
-        "--cpus=6"
+        "--memory=24g",
+        "--cpus=10"
     ],
     "customizations": {
         "vscode": {
