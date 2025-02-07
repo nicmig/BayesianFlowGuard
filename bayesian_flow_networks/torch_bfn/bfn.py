@@ -289,8 +289,8 @@ class DiscreteBFN(nn.Module):
             classes = None
         # when we work with binary data the input and output of our network is just k=1 and then with the probability of k=1 the probability of k=2 is inferred
         if self.K == 2:
-            out = self.net(test_batch[..., 0].unsqueeze(-1), test_time, classes)
-            assert out.shape == (bs, *self.dim, 1)
+            out = self.net(test_batch[..., 0], test_time, classes)
+            assert out.shape == (bs, *self.dim)
         else:
             out = self.net(test_batch, test_time, classes)
             assert out.shape == (bs, *self.dim, self.K)
@@ -313,16 +313,16 @@ class DiscreteBFN(nn.Module):
             if cond is not None:
                 if exists(cond_scale) or exists(rescaled_phi):
                     psi = self.net.forward_with_cond_scale(
-                    theta[..., 0].unsqueeze(-1),
+                    theta[..., 0],
                     time.view(-1),
                     cond,
                     cond_scale=default(cond_scale, 1.0),
                     rescaled_phi=default(rescaled_phi, 0.0),
                     )
                 else:
-                        psi = self.net(theta[..., 0].unsqueeze(-1), time.view(-1), cond)         
+                        psi = self.net(theta[..., 0], time.view(-1), cond).unsqueeze(-1)      
             else:
-                    psi = self.net(theta[..., 0].unsqueeze(-1), time.view(-1))
+                    psi = self.net(theta[..., 0], time.view(-1)).unsqueeze(-1)
             assert psi.shape == theta[..., 0].unsqueeze(-1).shape
         else:
             if cond is not None:
@@ -390,10 +390,17 @@ class DiscreteBFN(nn.Module):
         cond_scale: Optional[float] = None,
         rescaled_phi: Optional[float] = None,
     ) -> Tensor["B"]:
-        """Discrete-time loss for discrete data
+        """Discrete-time loss for discrete data.
+        Args:
+            x: input data
+            cond: conditioning / class information
+            beta_1: initial beta value
+            n: number of steps
+            cond_scale: scale to apply to the conditional signal
+            rescaled_phi: another lever to influence the conditioning signal       
 
-        WARNING: not getting good results with this one. Might have a bug.
-        Consider using the continuous-time `loss` instead.
+        Returns:
+            Tensor: loss of one batch
         """
         beta_1 = default(beta_1, self.beta_1)
         assert beta_1 > 0.0
@@ -444,12 +451,15 @@ class DiscreteBFN(nn.Module):
                 cond = cond[:, None]
             n_cond = cond.size(0)
             cond = cond.repeat_interleave(n_samples, 0)
+            batch = cond.size(0)
+        else:
+            batch = n_samples
 
         self.net.eval()
         tkwargs = {"device": self.device, "dtype": self.dtype}
         b1 = t.tensor((default(beta_1, self.beta_1),), **tkwargs)
         if sampling_strategy == "default":
-            theta = t.full((n_samples, *self.dim, self.K), 1 / self.K, **tkwargs)
+            theta = t.full((batch, *self.dim, self.K), 1 / self.K, **tkwargs)
             for i in range(1, n_timesteps + 1):
                 time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
                 time = self._pad_to_dim(time)
@@ -468,8 +478,8 @@ class DiscreteBFN(nn.Module):
             #samples = Categorical(out_probs).sample((1,)).squeeze(0)
             out_sample = t.argmax(out_probs, axis=-1)
         elif sampling_strategy == "ODE":
-            z = t.randn((n_samples, *self.dim, self.K), **tkwargs) # probably adjust dimensions
-            y_0 = t.zeros((n_samples, *self.dim, self.K), **tkwargs)
+            z = t.randn((batch, *self.dim, self.K), **tkwargs)# probably adjust dimensions
+            y_0 = t.zeros((batch, *self.dim, self.K), **tkwargs)
             for i in range(n_timesteps + 1):
                 time = t.tensor((i / n_timesteps,), **tkwargs)
                 time = self._pad_to_dim(time)
@@ -483,10 +493,20 @@ class DiscreteBFN(nn.Module):
                 y = beta_s * (self.K * out_probs -1) + t.sqrt(self.K * beta_s) * z
             
             theta = t.softmax(y, axis=-1)
-            out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+            out_probs = self.discrete_output_probs(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
             out_sample = t.argmax(out_probs, axis=-1)
 
         self.net.train()
         if exists(cond):
             out_sample = out_sample.view(n_cond, n_samples, *out_sample.shape[1:])
         return out_sample
+    
+
+    """def greedy_inpaint(
+            self,
+            num_steps: int = 30,
+            num_particles: int = 1024,
+            dim: int = 784,
+            beta_1: float= 2.0,
+
+    ) -> Tensor[""]"""
