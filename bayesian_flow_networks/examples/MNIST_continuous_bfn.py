@@ -67,7 +67,7 @@ def plot_samples(samples: t.Tensor, fpath: str = "outputs/mnist_samples.png"):
 def train(
     model: ContinuousBFN,
     train_loader: DataLoader,
-    epochs: int = 200,
+    epochs: int = 2,
     device_str: str = "cuda:0",
     dtype_str: str = "float32",
 ):
