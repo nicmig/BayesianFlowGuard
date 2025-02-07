@@ -33,7 +33,7 @@ from torch_bfn.utils import str_to_torch_dtype, EMA
 
 def get_mnist() -> DataLoader:
     cuda_kwargs = {"num_workers": 1, "pin_memory": True, "shuffle": True}
-    train_kwargs = cuda_kwargs | {"batch_size": 16}
+    train_kwargs = cuda_kwargs | {"batch_size": 128}
 
     transform = transforms.Compose(
         [
@@ -81,7 +81,7 @@ def plot_samples(samples: t.Tensor, fpath: str = "bayesian_flow_networks/outputs
 def train(
     model: DiscreteBFN,
     train_loader: DataLoader,
-    epochs: int = 200,
+    epochs: int = 500,
     device_str: str = "cuda:0",
     dtype_str: str = "float32",
 ):
@@ -100,8 +100,8 @@ def train(
         for batch in train_loader:
             X, y = batch
             X, y = X.to(device, dtype), y.to(device)
-            #loss = model.loss(X, y, beta_1=0.01).mean()
-            loss = model.discrete_loss(X, y, beta_1=0.01, n=30)
+            #loss = model.loss(X, cond=y).mean()
+            loss = model.discrete_loss(X, cond=y, n=10)
             opt.zero_grad()
             loss.backward()
             t.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -115,7 +115,8 @@ def train(
             samples = model.sample(
                 1,
                 beta_1=1e-5,
-                n_timesteps=20
+                n_timesteps=20,
+                sampling_strategy= "ODE"
             ).squeeze(1)
             plot_samples(samples, f"bayesian_flow_networks/outputs/mnist_samples_{epoch:03d}.png")
 
@@ -126,31 +127,33 @@ if __name__ == "__main__":
     device = "cuda:0"
     dtype = "float32"
 
-    """net = DiscreteLinearNet(
+    net = DiscreteLinearNet(
         dim=784, # number of pixel e.g. 28x28
         K=2,
-        hidden_dims=[128, 128],
-        dropout_p=0.1,
-    )"""
+        hidden_dims=[784, 784],
+        time_dim= 64,
+        sin_dim=64,
+        dropout_p=0.5,
+    )
 
-    net = Unet(
+    """net = Unet(
         dim=784,
         channels=1,
         flash_attn=True,
-    )
+    )"""
 
     model = DiscreteBFN(
         dim=(1, 28, 28),
         K=2,
         net=net,
-        beta_1=0.1,
+        beta_1=0.3,
         device_str=device,
         dtype_str=dtype,
     )
 
     #sample_classes = t.arange(10, device=t.device(device))
     samples = model.sample(
-        1, beta_1=1e-5, n_timesteps=20).squeeze(1)
+        1, beta_1=1e-5, n_timesteps=20, sampling_strategy="ODE").squeeze(1)
     plot_samples(samples, "bayesian_flow_networks/outputs/initial_mnist_samples.png")
 
     train(
