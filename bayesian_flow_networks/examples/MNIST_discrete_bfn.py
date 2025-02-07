@@ -81,7 +81,7 @@ def plot_samples(samples: t.Tensor, fpath: str = "bayesian_flow_networks/outputs
 def train(
     model: DiscreteBFN,
     train_loader: DataLoader,
-    epochs: int = 500,
+    epochs: int = 200,
     device_str: str = "cuda:0",
     dtype_str: str = "float32",
 ):
@@ -91,7 +91,7 @@ def train(
 
     model.to(device, dtype)
     opt = t.optim.AdamW(
-        model.parameters(), lr=1e-3, weight_decay=0.01, betas=(0.9, 0.98)
+        model.parameters(), lr=1e-4, weight_decay=0.01, betas=(0.9, 0.98)
     )
     ema.register(model)
 
@@ -101,7 +101,7 @@ def train(
             X, y = batch
             X, y = X.to(device, dtype), y.to(device)
             #loss = model.loss(X, cond=y).mean()
-            loss = model.discrete_loss(X, cond=y, n=10)
+            loss = model.discrete_loss(X, cond=y, n=30)
             opt.zero_grad()
             loss.backward()
             t.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -111,11 +111,12 @@ def train(
         if epoch % 1 == 0:
             assert loss is not None
             print(loss.item())
-            #sample_classes = t.arange(10, device=device)
+            sample_classes = t.arange(10, device=device)
             samples = model.sample(
                 1,
                 beta_1=1e-5,
                 n_timesteps=20,
+                cond=sample_classes,
                 sampling_strategy= "ODE"
             ).squeeze(1)
             plot_samples(samples, f"bayesian_flow_networks/outputs/mnist_samples_{epoch:03d}.png")
@@ -123,37 +124,45 @@ def train(
 
 if __name__ == "__main__":
 
+    if t.cuda.is_available():
+        t.cuda.empty_cache()  # Clear the CUDA cache
+        print("CUDA cache cleared.")
+    else:
+        print("CUDA is not available.")
+
     train_loader = get_mnist()
     device = "cuda:0"
     dtype = "float32"
 
-    net = DiscreteLinearNet(
+    """net = DiscreteLinearNet(
         dim=784, # number of pixel e.g. 28x28
         K=2,
         hidden_dims=[784, 784],
         time_dim= 64,
         sin_dim=64,
         dropout_p=0.5,
-    )
+    )"""
 
-    """net = Unet(
+    net = Unet(
         dim=784,
         channels=1,
+        dim_mults=[1, 2, 2],
         flash_attn=True,
-    )"""
+        num_classes=10
+    )
 
     model = DiscreteBFN(
         dim=(1, 28, 28),
         K=2,
         net=net,
-        beta_1=0.3,
+        beta_1=0.1,
         device_str=device,
         dtype_str=dtype,
     )
 
-    #sample_classes = t.arange(10, device=t.device(device))
+    sample_classes = t.arange(10, device=t.device(device))
     samples = model.sample(
-        1, beta_1=1e-5, n_timesteps=20, sampling_strategy="ODE").squeeze(1)
+        1, beta_1=1e-5, n_timesteps=20, cond=sample_classes, sampling_strategy="ODE").squeeze(1)
     plot_samples(samples, "bayesian_flow_networks/outputs/initial_mnist_samples.png")
 
     train(
@@ -164,5 +173,5 @@ if __name__ == "__main__":
     )
 
     samples = model.sample(
-        1, beta_1=1e-5, n_timesteps=20).squeeze(1)
+        1, beta_1=1e-5, cond=sample_classes, n_timesteps=20).squeeze(1)
     plot_samples(samples, "bayesian_flow_networks/outputs/final_mnist_samples.png")
