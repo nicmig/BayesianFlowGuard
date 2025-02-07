@@ -81,7 +81,7 @@ def plot_samples(samples: t.Tensor, fpath: str = "bayesian_flow_networks/outputs
 def train(
     model: DiscreteBFN,
     train_loader: DataLoader,
-    epochs: int = 200,
+    epochs: int = 100,
     device_str: str = "cuda:0",
     dtype_str: str = "float32",
 ):
@@ -91,7 +91,7 @@ def train(
 
     model.to(device, dtype)
     opt = t.optim.AdamW(
-        model.parameters(), lr=1e-4, weight_decay=0.01, betas=(0.9, 0.98)
+        model.parameters(), lr=1e-3, weight_decay=0.01, betas=(0.9, 0.98)
     )
     ema.register(model)
 
@@ -100,8 +100,8 @@ def train(
         for batch in train_loader:
             X, y = batch
             X, y = X.to(device, dtype), y.to(device)
-            #loss = model.loss(X, cond=y).mean()
-            loss = model.discrete_loss(X, cond=y, n=30)
+            loss = model.loss(X, cond=y).mean()
+            #loss = model.discrete_loss(X, cond=y, n=30)
             opt.zero_grad()
             loss.backward()
             t.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -124,12 +124,6 @@ def train(
 
 if __name__ == "__main__":
 
-    if t.cuda.is_available():
-        t.cuda.empty_cache()  # Clear the CUDA cache
-        print("CUDA cache cleared.")
-    else:
-        print("CUDA is not available.")
-
     train_loader = get_mnist()
     device = "cuda:0"
     dtype = "float32"
@@ -144,7 +138,7 @@ if __name__ == "__main__":
     )"""
 
     net = Unet(
-        dim=784,
+        dim=128,
         channels=1,
         dim_mults=[1, 2, 2],
         flash_attn=True,
