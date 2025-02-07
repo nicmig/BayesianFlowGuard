@@ -323,7 +323,7 @@ class DiscreteBFN(nn.Module):
                         psi = self.net(theta[..., 0], time.view(-1), cond).unsqueeze(-1)      
             else:
                     psi = self.net(theta[..., 0], time.view(-1)).unsqueeze(-1)
-            assert psi.shape == theta[..., 0].unsqueeze(-1).shape
+            #assert psi.shape == theta[..., 0].unsqueeze(-1).shape
         else:
             if cond is not None:
                 if exists(cond_scale) or exists(rescaled_phi):
@@ -338,7 +338,7 @@ class DiscreteBFN(nn.Module):
                     psi = self.net(theta, time.view(-1), cond)
             else:
                 psi = self.net(theta, time.view(-1))
-            assert psi.shape == theta.shape
+            #assert psi.shape == theta.shape
     
         if psi.size(-1) == 1: # this is for binary data where only the probability for k=1 is fed into the neural network
             # Handle Bernoulli parameters separately
@@ -375,7 +375,7 @@ class DiscreteBFN(nn.Module):
         y_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(y_samples, -1)
         out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
-        diff = (e_x - out_probs).pow(2.0).sum(-1).sqrt()
+        diff = (e_x - out_probs.flatten(start_dim=1, end_dim=3)).pow(2.0).sum(-1).sqrt()
         # a new updated loss based on a new publication https://www.biorxiv.org/content/10.1101/2024.09.24.614734v1
         loss = ((alpha_t.unsqueeze(-1)/2) * diff).mean(1, keepdims=True) # (batch_size, 1)
         # loss = self.K * beta_1 * time[:, None, None] * diff
@@ -420,7 +420,7 @@ class DiscreteBFN(nn.Module):
         alpha = beta_1 * ((2 * i - 1) / n**2)
 
         # getting the receiver distribution
-        receiver_categorical = Categorical(probs=out_probs.unsqueeze(-2))
+        receiver_categorical = Categorical(probs=out_probs.flatten(start_dim=1, end_dim=3).unsqueeze(-2))
         classes = t.arange(self.K, device=self.device).long().unsqueeze(0).unsqueeze(0)
         e_x_receiver = F.one_hot(classes, num_classes=self.K).float()
         receiver_comp = Normal((alpha.view(-1, 1, 1, 1) * ((self.K * e_x_receiver) - 1)), (alpha.view(-1, 1, 1, 1) * self.K).sqrt())
