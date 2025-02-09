@@ -19,5 +19,3 @@ RUN if [ -n "$CUDA_VERSION" ]; then \
     fi
 
 RUN pip install torch torchvision numpy matplotlib einops packaging
-RUN cd bayesian_flow_networks
-RUN pip install -e .
