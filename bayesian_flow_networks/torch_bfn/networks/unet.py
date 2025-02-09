@@ -19,7 +19,7 @@ References:
 https://github.com/hojonathanho/diffusion
 https://github.com/lucidrains/denoising-diffusion-pytorch
 """
-
+# NOTE: CHANGE WITH UNET THAT CAN DO 1d, 2d AND 3d
 import torch as t
 import torch.nn as nn
 import torch.nn.functional as F
@@ -456,6 +456,8 @@ class Unet(BFNetwork):
     ) -> Tensor["B", "D"]:
         batch, device = x.shape[0], x.device
 
+        sample_shape = x.shape
+        # Handle flatten input
         x = x.reshape(x.size(0), self.channels, self.image_size, self.image_size)
         # Handle conditoning information
 
@@ -531,4 +533,5 @@ class Unet(BFNetwork):
 
         x = t.cat((x, r), dim=1)
         x = self.final_res_block(x, time, c)
-        return self.final_conv(x)
+        x = self.final_conv(x)
+        return x.reshape(sample_shape)
