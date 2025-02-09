@@ -289,8 +289,9 @@ class DiscreteBFN(nn.Module):
             classes = None
         # when we work with binary data the input and output of our network is just k=1 and then with the probability of k=1 the probability of k=2 is inferred
         if self.K == 2:
-            out = self.net(test_batch[..., 0], test_time, classes)
-            assert out.shape == (bs, *self.dim)
+            #out = self.net(test_batch[..., 0], test_time, classes)
+            out = self.net(test_batch, test_time, classes)
+            assert out.shape == (bs, *self.dim, self.K)
         else:
             out = self.net(test_batch, test_time, classes)
             assert out.shape == (bs, *self.dim, self.K)
@@ -308,7 +309,10 @@ class DiscreteBFN(nn.Module):
     ) -> Tensor["B", "D", "K"]:
         """Returns the probs (not distribution) of the output distribution."""
         assert (time >= 0).all() and (time <= 1).all()
-        # assert theta depending on the number of classes
+       
+        # Rescale theta from [0,1] to [-1,1] range
+        theta = (2 * theta) - 1
+        # ADJUST HERE, RETURN LOGITS INSTEAD OF NORMED PROBS
         if self.K == 2:
             if cond is not None:
                 if exists(cond_scale) or exists(rescaled_phi):
@@ -318,11 +322,13 @@ class DiscreteBFN(nn.Module):
                     cond,
                     cond_scale=default(cond_scale, 1.0),
                     rescaled_phi=default(rescaled_phi, 0.0),
-                    )
+                    ).unsqueeze(-1)
                 else:
-                        psi = self.net(theta[..., 0], time.view(-1), cond).unsqueeze(-1)      
+                    phi_logit = self.net(theta, time.view(-1), cond)
+                    #psi = self.net(theta[..., 0], time.view(-1), cond).unsqueeze(-1)      
             else:
-                    psi = self.net(theta[..., 0], time.view(-1)).unsqueeze(-1)
+                phi_logit = self.net(theta, time.view(-1))
+                #psi = self.net(theta[..., 0], time.view(-1)).unsqueeze(-1)        
             #assert psi.shape == theta[..., 0].unsqueeze(-1).shape
         else:
             if cond is not None:
@@ -338,16 +344,16 @@ class DiscreteBFN(nn.Module):
                     psi = self.net(theta, time.view(-1), cond)
             else:
                 psi = self.net(theta, time.view(-1))
-            #assert psi.shape == theta.shape
+            assert psi.shape == theta.shape
     
-        if psi.size(-1) == 1: # this is for binary data where only the probability for k=1 is fed into the neural network
+        """if psi.size(-1) == 1: # this is for binary data where only the probability for k=1 is fed into the neural network
             # Handle Bernoulli parameters separately
             p1 = t.sigmoid(psi)
             probs = t.cat((p1, 1 - p1), -1) # prob of k=2 is simply 1-p1
         else:
-            probs = t.softmax(psi, -1)
-        assert t.allclose(probs.sum(-1), t.ones_like(probs[..., 0])) # ensure that sum of probabilities is 1
-        return probs
+            probs = t.softmax(psi, -1)"""
+        #assert t.allclose(probs.sum(-1), t.ones_like(probs[..., 0])) # ensure that sum of probabilities is 1
+        return phi_logit
 
     def loss(
         self,
@@ -364,23 +370,23 @@ class DiscreteBFN(nn.Module):
             x < self.K
         ).all(), f"x must contain class labels between 0 and {self.K}"
 
-        # the action starte here
+        # the action starts here
+        # a new updated loss based on a new publication https://www.biorxiv.org/content/10.1101/2024.09.24.614734v1
         time = t.rand((x.size(0),), device=x.device, dtype=self.dtype)
         beta_t = beta_1 * time.pow(2.0)
         x = x.flatten(start_dim=1)
         alpha_t = 2 * beta_1 * time
-        e_x = F.one_hot(x.long(), num_classes=self.K).float()
+        e_x = F.one_hot(x.long(), num_classes=self.K)
         mean = beta_t.view(-1, 1, 1) * (self.K * e_x - 1)
         std = (beta_t * self.K).view(-1, 1, 1).sqrt()
         y_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(y_samples, -1)
         out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
-        diff = (e_x - out_probs.flatten(start_dim=1, end_dim=3)).pow(2.0).sum(-1).sqrt()
-        # a new updated loss based on a new publication https://www.biorxiv.org/content/10.1101/2024.09.24.614734v1
+        diff = (e_x - out_probs).pow(2.0).sum(-1).sqrt()
         loss = ((alpha_t.unsqueeze(-1)/2) * diff).mean(1, keepdims=True) # (batch_size, 1)
         # loss = self.K * beta_1 * time[:, None, None] * diff
         return loss.mean()
-
+    # MAYBE ADD THE OLD CONTINUOUS LOSS JUST AS OPTION
     def discrete_loss(
         self,
         x: Tensor["B", "D", int],
@@ -415,12 +421,13 @@ class DiscreteBFN(nn.Module):
         std = (beta * self.K).view(-1, 1, 1).sqrt()
         yp_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(yp_samples, -1)
+        # ADJUST HERE THAT THE RETURN OF DISCRETE_OUT IS NOW LOGITS AND NOT PROBS
         out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi) # probability of the output_params
         # we want a mixed distribution of the predicted noise from our network and our current guess for the distribution 
         alpha = beta_1 * ((2 * i - 1) / n**2)
 
         # getting the receiver distribution
-        receiver_categorical = Categorical(probs=out_probs.flatten(start_dim=1, end_dim=3).unsqueeze(-2))
+        receiver_categorical = Categorical(probs=out_probs.unsqueeze(-2))
         classes = t.arange(self.K, device=self.device).long().unsqueeze(0).unsqueeze(0)
         e_x_receiver = F.one_hot(classes, num_classes=self.K).float()
         receiver_comp = Normal((alpha.view(-1, 1, 1, 1) * ((self.K * e_x_receiver) - 1)), (alpha.view(-1, 1, 1, 1) * self.K).sqrt())
@@ -458,8 +465,9 @@ class DiscreteBFN(nn.Module):
         self.net.eval()
         tkwargs = {"device": self.device, "dtype": self.dtype}
         b1 = t.tensor((default(beta_1, self.beta_1),), **tkwargs)
+        sample_length = t.prod(t.tensor(self.dim)) if isinstance(self.dim, tuple) else self.dim
         if sampling_strategy == "default":
-            theta = t.full((batch, *self.dim, self.K), 1 / self.K, **tkwargs)
+            theta = t.full((batch, sample_length, self.K), 1 / self.K, **tkwargs)
             for i in range(1, n_timesteps + 1):
                 time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
                 time = self._pad_to_dim(time)
@@ -478,8 +486,8 @@ class DiscreteBFN(nn.Module):
             #samples = Categorical(out_probs).sample((1,)).squeeze(0)
             out_sample = t.argmax(out_probs, axis=-1)
         elif sampling_strategy == "ODE":
-            z = t.randn((batch, *self.dim, self.K), **tkwargs)# probably adjust dimensions
-            y_0 = t.zeros((batch, *self.dim, self.K), **tkwargs)
+            z = t.randn((batch, sample_length, self.K), **tkwargs)# probably adjust dimensions
+            y_0 = t.zeros((batch, sample_length, self.K), **tkwargs)
             for i in range(n_timesteps + 1):
                 time = t.tensor((i / n_timesteps,), **tkwargs)
                 time = self._pad_to_dim(time)
@@ -488,18 +496,20 @@ class DiscreteBFN(nn.Module):
                     theta = t.softmax(y_0, axis=-1)
                 else:
                     theta = t.softmax(y, axis=-1)
+                # RETURN IS NOW LOGITS AND NOT PROBS ADJUST THAT
                 out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
                 beta_s = beta_1 * s ** 2.0
                 y = beta_s * (self.K * out_probs -1) + t.sqrt(self.K * beta_s) * z
             
             theta = t.softmax(y, axis=-1)
+            # ADJUST HERE AS WELL
             out_probs = self.discrete_output_probs(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
             out_sample = t.argmax(out_probs, axis=-1)
 
         self.net.train()
         if exists(cond):
-            out_sample = out_sample.view(n_cond, n_samples, *out_sample.shape[1:])
-        return out_sample
+            out_sample = out_sample.view(n_cond, n_samples, *self.dim)
+        return out_sample.view(n_samples, *self.dim)
     
 
     """def greedy_inpaint(
