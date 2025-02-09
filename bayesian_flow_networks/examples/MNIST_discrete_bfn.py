@@ -35,14 +35,10 @@ def get_mnist() -> DataLoader:
     cuda_kwargs = {"num_workers": 1, "pin_memory": True, "shuffle": True}
     train_kwargs = cuda_kwargs | {"batch_size": 128}
 
-    transform = transforms.Compose(
-        [
-            transforms.ToTensor(),
-            transforms.Lambda(
-                lambda x: (x > 0.5).to(t.int64)
-            ),  # binarize the images
-        ]
-    )
+    transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Lambda(lambda t: (t > 0.5).float())  # binarize to 0 and 1
+    ])
 
     dset_path = "/tmp/MNIST"
     train_set = datasets.MNIST(
@@ -91,7 +87,7 @@ def train(
 
     model.to(device, dtype)
     opt = t.optim.AdamW(
-        model.parameters(), lr=1e-3, weight_decay=0.01, betas=(0.9, 0.98)
+        model.parameters(), lr=1e-4, weight_decay=0.01, betas=(0.9, 0.98)
     )
     ema.register(model)
 
@@ -100,8 +96,8 @@ def train(
         for batch in train_loader:
             X, y = batch
             X, y = X.to(device, dtype), y.to(device)
-            loss = model.loss(X, cond=y).mean()
-            #loss = model.discrete_loss(X, cond=y, n=30)
+            loss = model.loss(X, beta_1=0.1)
+            #loss = model.discrete_loss(X, n=30)
             opt.zero_grad()
             loss.backward()
             t.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -111,12 +107,11 @@ def train(
         if epoch % 1 == 0:
             assert loss is not None
             print(loss.item())
-            sample_classes = t.arange(10, device=device)
+            #sample_classes = t.arange(10, device=device)
             samples = model.sample(
                 1,
                 beta_1=1e-5,
                 n_timesteps=20,
-                cond=sample_classes,
                 sampling_strategy= "ODE"
             ).squeeze(1)
             plot_samples(samples, f"bayesian_flow_networks/outputs/mnist_samples_{epoch:03d}.png")
@@ -128,22 +123,21 @@ if __name__ == "__main__":
     device = "cuda:0"
     dtype = "float32"
 
-    """net = DiscreteLinearNet(
+    net = DiscreteLinearNet(
         dim=784, # number of pixel e.g. 28x28
         K=2,
-        hidden_dims=[784, 784],
-        time_dim= 64,
-        sin_dim=64,
-        dropout_p=0.5,
-    )"""
+        hidden_dims=[128, 128],
+        time_dim= 32,
+        sin_dim=32,
+        dropout_p=0.35,
+    )
 
-    net = Unet(
-        dim=128,
+    """net = Unet(
+        dim=256,
         channels=1,
         dim_mults=[1, 2, 2],
         flash_attn=True,
-        num_classes=10
-    )
+    )"""
 
     model = DiscreteBFN(
         dim=(1, 28, 28),
@@ -156,7 +150,7 @@ if __name__ == "__main__":
 
     sample_classes = t.arange(10, device=t.device(device))
     samples = model.sample(
-        1, beta_1=1e-5, n_timesteps=20, cond=sample_classes, sampling_strategy="ODE").squeeze(1)
+        1, beta_1=1e-5, n_timesteps=20, sampling_strategy="ODE").squeeze(1)
     plot_samples(samples, "bayesian_flow_networks/outputs/initial_mnist_samples.png")
 
     train(
@@ -167,5 +161,5 @@ if __name__ == "__main__":
     )
 
     samples = model.sample(
-        1, beta_1=1e-5, cond=sample_classes, n_timesteps=20).squeeze(1)
+        1, beta_1=1e-5, n_timesteps=20, sampling_strategy="ODE").squeeze(1)
     plot_samples(samples, "bayesian_flow_networks/outputs/final_mnist_samples.png")
