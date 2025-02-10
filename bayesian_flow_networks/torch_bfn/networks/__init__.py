@@ -19,3 +19,5 @@ Networks.
 from torch_bfn.networks.base import *
 from torch_bfn.networks.resnet import *
 from torch_bfn.networks.unet import *
+from torch_bfn.networks.improved_unet import *
+from torch_bfn.networks.transformers import *
