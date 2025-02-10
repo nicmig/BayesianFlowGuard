@@ -20,7 +20,7 @@ import torch.nn.functional as F
 
 from typing import Tuple, Optional, Union
 from torchtyping import TensorType as Tensor
-from torch.distributions import Categorical, Normal
+from torch.distributions import Categorical, Normal, MixtureSameFamily
 
 from torch_bfn.utils import str_to_torch_dtype, exists, default
 from torch_bfn.networks import BFNetwork, DiscreteBFNetwork
@@ -237,15 +237,6 @@ class DiscreteBFN(nn.Module):
     """
     A discrete Bayesian flow network, where every dimension of your problem
     must have the same number of class labels, K.
-
-    This is unsuitable, for instance, for Bayesian optimisation over
-    categorical variables, where each categorical variable may have different
-    K.
-
-    This however comes to the benefit of simplicity and performance for
-    problems where each dimension does have the same number of class labels,
-    such as language modelling, discrete images (where each pixel has the same
-    dimemension) and so forth.
     """
 
     def __init__(
@@ -259,8 +250,14 @@ class DiscreteBFN(nn.Module):
         dtype_str: str = "float32",
         eps: float = 1e-9,
     ):
-        """
-        Bayesian flow network for discrete data.
+        """Bayesian flow network for discrete data.
+
+        Args:
+            dim (Union[Tuple[int], int]): dimension of the input e.g. (8,) for 8-dimensional
+                vectors, or (3, 64, 64) for RGB images with 64x64 pixels.
+            beta_1 (float, optional): beta of the accuracy schedule; how much information is revealed at each step. Defaults to 0.2.
+            dtype_str (str, optional): data type. Defaults to "float32".
+            eps (float, optional): prevent division by zero. Defaults to 1e-9.
         """
         super().__init__()
         self.device = t.device(device_str) # move to device
@@ -287,33 +284,26 @@ class DiscreteBFN(nn.Module):
             classes = t.randint(0, net.cond_dim, (bs, 1), device=self.device)
         else:
             classes = None
-        # when we work with binary data the input and output of our network is just k=1 and then with the probability of k=1 the probability of k=2 is inferred
-        if self.K == 2:
-            #out = self.net(test_batch[..., 0], test_time, classes)
-            out = self.net(test_batch, test_time, classes)
-            assert out.shape == (bs, *self.dim, self.K)
-        else:
-            out = self.net(test_batch, test_time, classes)
-            assert out.shape == (bs, *self.dim, self.K)
+       
+        out = self.net(test_batch, test_time, classes)
+        assert out.shape == (bs, *self.dim, self.K)
 
     def _pad_to_dim(self, a: Tensor["B"]) -> Tensor["B", "1*dim"]:
         return a.view(a.shape[0], *((1,) * len(self.dim)))
 
-    def discrete_output_probs(
+    def discrete_output_dist(
         self,
-        theta: Tensor["B", "D", "K", bool], # probability for each class
+        theta: Tensor["B", "D", "K", bool], # parameter for each class
         time: Tensor["B"],
         cond: Optional[Tensor["B", "C"]] = None,
         cond_scale: Optional[float] = None,
         rescaled_phi: Optional[float] = None,
     ) -> Tensor["B", "D", "K"]:
-        """Returns the probs (not distribution) of the output distribution."""
+        """Returns the logits of the output distribution."""
         assert (time >= 0).all() and (time <= 1).all()
        
         # Rescale theta from [0,1] to [-1,1] range
-        theta = (2 * theta) - 1
-        # ADJUST HERE, RETURN LOGITS INSTEAD OF NORMED PROBS
-        
+        theta = (2 * theta) - 1        
         if cond is not None:
             if exists(cond_scale) or exists(rescaled_phi):
                 phi_logits = self.net.forward_with_cond_scale(
@@ -322,7 +312,7 @@ class DiscreteBFN(nn.Module):
                 cond,
                 cond_scale=default(cond_scale, 1.0),
                 rescaled_phi=default(rescaled_phi, 0.0),
-                ).unsqueeze(-1)
+                )
             else:
                 phi_logits = self.net(theta, time.view(-1), cond)
         else:
@@ -355,7 +345,7 @@ class DiscreteBFN(nn.Module):
         std = (beta_t * self.K).view(-1, 1, 1).sqrt()
         y_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(y_samples, -1)
-        out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+        out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi)
         out_probs = t.softmax(out_logits, axis=-1)
         diff = (e_x - out_probs).pow(2.0).sum(-1).sqrt()
         loss = ((alpha_t.unsqueeze(-1)/2) * diff).mean(1, keepdims=True) # (batch_size, 1)
@@ -395,7 +385,7 @@ class DiscreteBFN(nn.Module):
         std = (beta * self.K).view(-1, 1, 1).sqrt()
         yp_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(yp_samples, -1)
-        out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi) # probability of the output_params
+        out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi) # probability of the output_params
         out_probs = t.softmax(out_logits, axis= -1)
         # we want a mixed distribution of the predicted noise from our network and our current guess for the distribution 
         alpha = beta_1 * ((2 * i - 1) / n**2)
@@ -405,15 +395,15 @@ class DiscreteBFN(nn.Module):
         classes = t.arange(self.K, device=self.device).long().unsqueeze(0).unsqueeze(0)
         e_x_receiver = F.one_hot(classes, num_classes=self.K).float()
         receiver_comp = Normal((alpha.view(-1, 1, 1, 1) * ((self.K * e_x_receiver) - 1)), (alpha.view(-1, 1, 1, 1) * self.K).sqrt())
-        receiver_dist = t.distributions.MixtureSameFamily(receiver_categorical, receiver_comp)
+        receiver_dist = MixtureSameFamily(receiver_categorical, receiver_comp)
         
         # getting the send distribution
-        y_mean = alpha.view(-1, 1, 1, 1) * (self.K * e_x.unsqueeze(1) - 1)
-        y_std = (alpha * self.K).view(-1, 1, 1, 1).sqrt()
+        y_mean = alpha.view(-1, 1, 1) * (self.K * e_x - 1)
+        y_std = (alpha * self.K).view(-1, 1, 1).sqrt()
         sender_dist = Normal(y_mean, y_std) # sender distribution
 
-        y_samples = sender_dist.sample((1,)).squeeze(0)
-        loss = n * (sender_dist.log_prob(y_samples) - receiver_dist.log_prob(y_samples)).mean(0).sum(-1).mean(1, keepdims=True)
+        y_samples = sender_dist.sample(t.Size())
+        loss = n * (sender_dist.log_prob(y_samples) - receiver_dist.log_prob(y_samples)).sum(-1).mean(1, keepdims=True) # (batch_size, 1)
         return loss.mean()
 
     @t.inference_mode()
@@ -445,7 +435,7 @@ class DiscreteBFN(nn.Module):
             for i in range(1, n_timesteps + 1):
                 time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
                 time = self._pad_to_dim(time)
-                out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi)
                 out_probs = t.softmax(out_logits, axis=-1)
                 out_dist = Categorical(probs=out_probs)
                 k_samples = out_dist.sample((1,)).squeeze(0)
@@ -455,13 +445,11 @@ class DiscreteBFN(nn.Module):
                 y = alpha * (self.K * e_k - 1) + std * t.randn_like(std)
                 theta_prime = y.exp() * theta
                 theta = t.softmax(theta_prime, -1)
-            out_logits = self.discrete_output_probs(
-                theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi
-            )
+            out_logits = self.discrete_output_dist(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
             out_probs = t.softmax(out_logits, axis= -1)
             out_sample = t.argmax(out_probs, axis=-1)
         elif sampling_strategy == "ODE":
-            z = t.randn((batch, sample_length, self.K), **tkwargs)# probably adjust dimensions
+            z = t.randn((batch, sample_length, self.K), **tkwargs)
             y_0 = t.zeros((batch, sample_length, self.K), **tkwargs)
             for i in range(n_timesteps + 1):
                 time = t.tensor((i / n_timesteps,), **tkwargs)
@@ -471,13 +459,13 @@ class DiscreteBFN(nn.Module):
                     theta = t.softmax(y_0, axis=-1)
                 else:
                     theta = t.softmax(y, axis=-1)
-                out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi)
                 out_probs = t.softmax(out_logits, axis= -1)
                 beta_s = beta_1 * s ** 2.0
                 y = beta_s * (self.K * out_probs -1) + t.sqrt(self.K * beta_s) * z
             
             theta = t.softmax(y, axis=-1)
-            out_logits = self.discrete_output_probs(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
+            out_logits = self.discrete_output_dist(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
             out_probs = t.softmax(out_logits, axis=-1)
             out_sample = t.argmax(out_probs, axis=-1)
 
