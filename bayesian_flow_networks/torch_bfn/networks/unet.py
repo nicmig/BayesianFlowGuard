@@ -19,7 +19,7 @@ References:
 https://github.com/hojonathanho/diffusion
 https://github.com/lucidrains/denoising-diffusion-pytorch
 """
-# NOTE: CHANGE WITH UNET THAT CAN DO 1d, 2d AND 3d
+
 import torch as t
 import torch.nn as nn
 import torch.nn.functional as F
