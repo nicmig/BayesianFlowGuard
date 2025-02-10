@@ -16,8 +16,8 @@ Some neural networks and associated modules for use with Bayesian Flow
 Networks.
 """
 
-from torch_bfn.networks.base import *
 from torch_bfn.networks.resnet import *
 from torch_bfn.networks.unet import *
 from torch_bfn.networks.improved_unet import *
 from torch_bfn.networks.transformers import *
+from torch_bfn.networks.classic_unet import *
