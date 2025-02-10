@@ -313,47 +313,21 @@ class DiscreteBFN(nn.Module):
         # Rescale theta from [0,1] to [-1,1] range
         theta = (2 * theta) - 1
         # ADJUST HERE, RETURN LOGITS INSTEAD OF NORMED PROBS
-        if self.K == 2:
-            if cond is not None:
-                if exists(cond_scale) or exists(rescaled_phi):
-                    psi = self.net.forward_with_cond_scale(
-                    theta[..., 0],
-                    time.view(-1),
-                    cond,
-                    cond_scale=default(cond_scale, 1.0),
-                    rescaled_phi=default(rescaled_phi, 0.0),
-                    ).unsqueeze(-1)
-                else:
-                    phi_logit = self.net(theta, time.view(-1), cond)
-                    #psi = self.net(theta[..., 0], time.view(-1), cond).unsqueeze(-1)      
+        
+        if cond is not None:
+            if exists(cond_scale) or exists(rescaled_phi):
+                phi_logits = self.net.forward_with_cond_scale(
+                theta,
+                time.view(-1),
+                cond,
+                cond_scale=default(cond_scale, 1.0),
+                rescaled_phi=default(rescaled_phi, 0.0),
+                ).unsqueeze(-1)
             else:
-                phi_logit = self.net(theta, time.view(-1))
-                #psi = self.net(theta[..., 0], time.view(-1)).unsqueeze(-1)        
-            #assert psi.shape == theta[..., 0].unsqueeze(-1).shape
+                phi_logits = self.net(theta, time.view(-1), cond)
         else:
-            if cond is not None:
-                if exists(cond_scale) or exists(rescaled_phi):
-                    psi = self.net.forward_with_cond_scale(
-                        theta,
-                        time.view(-1),
-                        cond,
-                        cond_scale=default(cond_scale, 1.0),
-                        rescaled_phi=default(rescaled_phi, 0.0),
-                    )
-                else:
-                    psi = self.net(theta, time.view(-1), cond)
-            else:
-                psi = self.net(theta, time.view(-1))
-            assert psi.shape == theta.shape
-    
-        """if psi.size(-1) == 1: # this is for binary data where only the probability for k=1 is fed into the neural network
-            # Handle Bernoulli parameters separately
-            p1 = t.sigmoid(psi)
-            probs = t.cat((p1, 1 - p1), -1) # prob of k=2 is simply 1-p1
-        else:
-            probs = t.softmax(psi, -1)"""
-        #assert t.allclose(probs.sum(-1), t.ones_like(probs[..., 0])) # ensure that sum of probabilities is 1
-        return phi_logit
+            phi_logits = self.net(theta, time.view(-1))
+        return phi_logits
 
     def loss(
         self,
@@ -381,10 +355,10 @@ class DiscreteBFN(nn.Module):
         std = (beta_t * self.K).view(-1, 1, 1).sqrt()
         y_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(y_samples, -1)
-        out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+        out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+        out_probs = t.softmax(out_logits, axis=-1)
         diff = (e_x - out_probs).pow(2.0).sum(-1).sqrt()
         loss = ((alpha_t.unsqueeze(-1)/2) * diff).mean(1, keepdims=True) # (batch_size, 1)
-        # loss = self.K * beta_1 * time[:, None, None] * diff
         return loss.mean()
     # MAYBE ADD THE OLD CONTINUOUS LOSS JUST AS OPTION
     def discrete_loss(
@@ -421,8 +395,8 @@ class DiscreteBFN(nn.Module):
         std = (beta * self.K).view(-1, 1, 1).sqrt()
         yp_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(yp_samples, -1)
-        # ADJUST HERE THAT THE RETURN OF DISCRETE_OUT IS NOW LOGITS AND NOT PROBS
-        out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi) # probability of the output_params
+        out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi) # probability of the output_params
+        out_probs = t.softmax(out_logits, axis= -1)
         # we want a mixed distribution of the predicted noise from our network and our current guess for the distribution 
         alpha = beta_1 * ((2 * i - 1) / n**2)
 
@@ -471,7 +445,8 @@ class DiscreteBFN(nn.Module):
             for i in range(1, n_timesteps + 1):
                 time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
                 time = self._pad_to_dim(time)
-                out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                out_probs = t.softmax(out_logits, axis=-1)
                 out_dist = Categorical(probs=out_probs)
                 k_samples = out_dist.sample((1,)).squeeze(0)
                 alpha = b1 * ((2 * i - 1) / n_timesteps**2)
@@ -480,10 +455,10 @@ class DiscreteBFN(nn.Module):
                 y = alpha * (self.K * e_k - 1) + std * t.randn_like(std)
                 theta_prime = y.exp() * theta
                 theta = t.softmax(theta_prime, -1)
-            out_probs = self.discrete_output_probs(
+            out_logits = self.discrete_output_probs(
                 theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi
             )
-            #samples = Categorical(out_probs).sample((1,)).squeeze(0)
+            out_probs = t.softmax(out_logits, axis= -1)
             out_sample = t.argmax(out_probs, axis=-1)
         elif sampling_strategy == "ODE":
             z = t.randn((batch, sample_length, self.K), **tkwargs)# probably adjust dimensions
@@ -496,14 +471,14 @@ class DiscreteBFN(nn.Module):
                     theta = t.softmax(y_0, axis=-1)
                 else:
                     theta = t.softmax(y, axis=-1)
-                # RETURN IS NOW LOGITS AND NOT PROBS ADJUST THAT
-                out_probs = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                out_logits = self.discrete_output_probs(theta, time, cond, cond_scale, rescaled_phi)
+                out_probs = t.softmax(out_logits, axis= -1)
                 beta_s = beta_1 * s ** 2.0
                 y = beta_s * (self.K * out_probs -1) + t.sqrt(self.K * beta_s) * z
             
             theta = t.softmax(y, axis=-1)
-            # ADJUST HERE AS WELL
-            out_probs = self.discrete_output_probs(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
+            out_logits = self.discrete_output_probs(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
+            out_probs = t.softmax(out_logits, axis=-1)
             out_sample = t.argmax(out_probs, axis=-1)
 
         self.net.train()
