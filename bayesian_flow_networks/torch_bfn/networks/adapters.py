@@ -162,3 +162,4 @@ class OutputAdapter(nn.Module):
         return output.reshape(
             output.size(0), -1, self.output_channels, self.output_height
         )
+    
