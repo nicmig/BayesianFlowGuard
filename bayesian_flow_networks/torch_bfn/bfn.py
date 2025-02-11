@@ -17,6 +17,7 @@
 import torch as t
 import torch.nn as nn
 import torch.nn.functional as F
+import math
 
 from abc import abstractmethod
 from typing import Tuple, Optional, Union
@@ -97,18 +98,9 @@ class ContinuousBFN(nn.Module):
 
         dtype_eps = t.finfo(self.dtype).eps
         self.eps = eps if eps < dtype_eps else dtype_eps
-
+        self.net = net
         self.net = net.to(self.device, self.dtype)
-        self.net.train()
-
-        # Assert that the network has the right dimensions
-        bs = 16
-        test_batch = t.randn(
-            (bs, *self.dim), device=self.device, dtype=self.dtype
-        )
-        test_time = t.rand((bs,), device=self.device, dtype=self.dtype)
-        out = self.net(test_batch, test_time)
-        assert out.shape == (bs, *self.dim)
+        #self.net.train()
 
     def _pad_to_dim(self, a: Tensor["B"]) -> Tensor["B", "1*dim"]:
         return a.view(a.shape[0], *((1,) * len(self.dim)))
@@ -118,22 +110,22 @@ class ContinuousBFN(nn.Module):
         mu: Tensor["B", "D"],
         time: Tensor["B", 1],
         gamma: Tensor["B", 1],
-        t_min=1e-10,
+        t_min=1e-6,
         x_min=-1.0,
         x_max=1.0,
     ) -> Tensor["B", "D"]:
         assert (time >= 0).all() and (time <= 1).all()
         assert mu.dim() == time.dim()
-        zeros = t.zeros_like(mu)
+        zeros = t.zeros((1, mu.size(-1)), device=mu.device)
         eps = self.net(mu, time.view(-1))
         x = (mu / gamma) - t.sqrt((1.0 - gamma) / gamma) * eps
-        x = t.clip(x, x_min, x_max)
-        return t.where(time < t_min, zeros, x)
+        x_pred = t.clamp(x, x_min, x_max)
+        return t.where(time < t_min, zeros, x_pred)
 
     def loss(
         self,
         x: Tensor["B", "D"],
-        sigma_1: float = 0.002,
+        sigma_1: float = 1e-3,
     ) -> Tensor["B"]:
         """Continuous-time loss function; L∞(t)
 
@@ -144,21 +136,25 @@ class ContinuousBFN(nn.Module):
         Returns:
             Tensor["B"]: batch loss
         """
-        s1 = t.tensor([sigma_1], device=x.device, dtype=self.dtype)
-        time = t.rand((x.size(0),), device=x.device, dtype=self.dtype)
-        time = self._pad_to_dim(time)
-        gamma = 1.0 - s1.pow(2.0 * time)
+        time = t.rand(x.size(0), device=x.device, dtype=self.dtype).unsqueeze(-1)
+        time = time.flatten(start_dim=1).float()
+        flat_target = x.flatten(start_dim=1)
+        post_variance = t.pow(sigma_1, 2.0*time)
+        gamma = 1.0 - post_variance
         std = (gamma * (1 - gamma) + self.eps).sqrt()
-        mean = gamma * x + std * t.randn_like(x)
-        x_pred = self.cts_output_prediction(mean, time, gamma)
-        diff = (x - x_pred).flatten(1).pow(2.0).sum(-1).sqrt()
-        loss = -(s1.log() * diff / s1.pow(2 * time.view(-1)))
-        return loss
+        mu = gamma * flat_target + std * t.randn_like(flat_target)
+        x_pred = self.cts_output_prediction(mu, time, gamma)
+        mse_loss = (x_pred - flat_target).square()
+        loss = (- (math.log(sigma_1) * mse_loss) / post_variance).mean(1, keepdim=True)
+        """diff = (flat_target - x_pred).pow(2.0).sum(-1).sqrt()
+        loss = - (math.log(sigma_1) * diff.unsqueeze(-1)) / post_variance"""
+        # loss shape is (batch_size, 1)
+        return loss.mean()
 
     def discrete_loss(
         self,
         x: Tensor["B", "D"],
-        sigma_1: float = 0.002,
+        sigma_1: float = 1e-3,
         n: int = 30,
     ) -> Tensor["B"]:
         """Discrete (n-step) loss function for continuous data.
@@ -172,6 +168,7 @@ class ContinuousBFN(nn.Module):
         Returns:
             Tensor["B"]: batch loss
         """
+        # HAVE TO TEST FIRST
         s1 = t.tensor([sigma_1], device=x.device)
         i = t.randint(1, n + 1, (x.size(0),)).to(x.device)
         i = self._pad_to_dim(i)
@@ -183,19 +180,6 @@ class ContinuousBFN(nn.Module):
         x_pred = self.cts_output_prediction(mu, time, gamma)
         diff = (x - x_pred).pow(2.0).sum(-1).sqrt()
         loss = ((n * (s1.pow(2.0 / n))) / 2.0 * s1.pow((2.0 * i) / n)) * diff
-
-        """gamma = 1.0 - s1.pow(2.0 * time)
-        mask = gamma.view(-1) != 0
-        mean = t.zeros_like(x)
-        gnz = gamma[mask]  # gamma non-zero
-        std = (gnz * (1 - gnz)).sqrt()
-        mean[mask] = gnz * x[mask] + std * t.randn_like(x[mask])
-        x_pred = t.zeros_like(mean)
-        cts_output = self.cts_output_prediction(mean[mask], time[mask], gamma[mask], cond[mask])
-        x_pred[mask] = cts_output
-        loss = (n * (1.0 - s1.pow(2.0 / n))) / (2.0 * s1.pow(2.0 * i / n))
-        diff = (x - x_pred).flatten(1).pow(2.0).sum(-1).sqrt()
-        loss = loss * diff"""
         return loss
 
     @t.inference_mode()
