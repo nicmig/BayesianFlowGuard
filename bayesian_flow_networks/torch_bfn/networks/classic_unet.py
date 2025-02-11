@@ -548,8 +548,8 @@ class classicUNet(nn.Module):
 
     def __init__(
         self,
-        input_adapter,
-        output_adapter,
+        #input_adapter,
+        #output_adapter,
         image_size=28,
         in_channels=3,
         model_channels=128,
@@ -568,8 +568,8 @@ class classicUNet(nn.Module):
         use_scale_shift_norm=False,
     ):
         super().__init__()
-        self.input_adapter = input_adapter
-        self.output_adapter = output_adapter
+        #self.input_adapter = input_adapter
+        #self.output_adapter = output_adapter
 
         if num_heads_upsample == -1:
             num_heads_upsample = num_heads

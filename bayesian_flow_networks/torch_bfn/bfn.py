@@ -18,12 +18,62 @@ import torch as t
 import torch.nn as nn
 import torch.nn.functional as F
 
+from abc import abstractmethod
 from typing import Tuple, Optional, Union
 from torchtyping import TensorType as Tensor
 from torch.distributions import Categorical, Normal, MixtureSameFamily
 
 from torch_bfn.utils import str_to_torch_dtype, exists, default
-from torch_bfn.networks import BFNetwork, DiscreteBFNetwork
+
+
+class BFNetwork(nn.Module):
+    """
+    Abstract base class for neural networks (nn.Module) for use with
+    torch_bfn.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    @abstractmethod
+    def forward(
+        self,
+        x: Tensor["B", "D"],
+        time: Tensor["B"],
+        cond: Optional[Tensor["B", "C"]] = None,
+        cond_drop_prob: Optional[float] = None,
+    ) -> Tensor["B", "D"]:
+        """Returns a value of the same shape as x (e.g. predicts the noise
+        applied to x) at time t with optional conditioning information.
+
+        Args:
+            x: the current parameter vector
+            time: current timestep
+            cond: conditioning information
+            cond_drop_prob: probability of dropping conditioning info out for
+                classifier-free guidance.
+
+        Returns:
+            Tensor["B", "D"]: updated parameter vector
+        """
+        raise NotImplementedError
+
+class DiscreteBFNetwork(BFNetwork):
+    """
+    For discrete variants of BFNs, we require networks to use the last tensor
+    dimemsion as the class label dimension, as is conventional in transformer
+    models for language.
+    """
+
+    @abstractmethod
+    def forward(
+        self,
+        x: Tensor["B", "D", "K"],
+        time: Tensor["B"],
+        cond: Optional[Tensor["B", "C"]],
+        cond_drop_prob: Optional[float] = None,
+    ) -> Tensor["B", "D", "K"]:
+        raise NotImplementedError
 
 
 class ContinuousBFN(nn.Module):
@@ -81,8 +131,6 @@ class ContinuousBFN(nn.Module):
         time: Tensor["B", 1],
         gamma: Tensor["B", 1],
         cond: Optional[Tensor["B", "C"]] = None,
-        cond_scale: Optional[float] = None,
-        rescaled_phi: Optional[float] = None,
         t_min=1e-10,
         x_min=-1.0,
         x_max=1.0,
@@ -91,16 +139,7 @@ class ContinuousBFN(nn.Module):
         assert mu.dim() == time.dim()
         zeros = t.zeros_like(mu)
         if cond is not None:
-            if exists(cond_scale) or exists(rescaled_phi):
-                eps = self.net.forward_with_cond_scale(
-                    mu,
-                    time.view(-1),
-                    cond,
-                    cond_scale=default(cond_scale, 1.0),
-                    rescaled_phi=default(rescaled_phi, 0.0),
-                )
-            else:
-                eps = self.net(mu, time.view(-1), cond)
+            eps = self.net(mu, time.view(-1), cond)
         else:
             eps = self.net(mu, time.view(-1))
         x = (mu / gamma) - t.sqrt((1.0 - gamma) / gamma) * eps
@@ -112,8 +151,6 @@ class ContinuousBFN(nn.Module):
         x: Tensor["B", "D"],
         cond: Optional[Tensor["B", "C"]] = None,
         sigma_1: float = 0.002,
-        cond_scale: Optional[float] = None,
-        rescaled_phi: Optional[float] = None,
     ) -> Tensor["B"]:
         """Continuous-time loss function; L∞(t)
 
@@ -121,8 +158,6 @@ class ContinuousBFN(nn.Module):
             x: training data
             cond: an optional class / conditioning vector
             sigma_1: standard deviation at t=1
-            cond_scale: scale to apply to the conditional signal
-            rescaled_phi: another lever to influence the conditioning signal
 
         Returns:
             Tensor["B"]: batch loss
@@ -132,10 +167,8 @@ class ContinuousBFN(nn.Module):
         time = self._pad_to_dim(time)
         gamma = 1.0 - s1.pow(2.0 * time)
         std = (gamma * (1 - gamma) + self.eps).sqrt()
-        mu = gamma * x + std * t.randn_like(x)
-        x_pred = self.cts_output_prediction(
-            mu, time, gamma, cond, cond_scale, rescaled_phi
-        )
+        mean = gamma * x + std * t.randn_like(x)
+        x_pred = self.cts_output_prediction(mean, time, gamma, cond)
         diff = (x - x_pred).flatten(1).pow(2.0).sum(-1).sqrt()
         loss = -(s1.log() * diff / s1.pow(2 * time.view(-1)))
         return loss
@@ -146,8 +179,6 @@ class ContinuousBFN(nn.Module):
         cond: Optional[Tensor["B", "C"]] = None,
         sigma_1: float = 0.002,
         n: int = 30,
-        cond_scale: Optional[float] = None,
-        rescaled_phi: Optional[float] = None,
     ) -> Tensor["B"]:
         """Discrete (n-step) loss function for continuous data.
 
@@ -156,8 +187,6 @@ class ContinuousBFN(nn.Module):
             cond: conditioning / class information
             sigma_1: standard deviatoin at t=1
             n: number of training steps
-            cond_scale: scale to apply to the conditional signal
-            rescaled_phi: another lever to influence the conditioning signal
 
         Returns:
             Tensor["B"]: batch loss
@@ -166,25 +195,26 @@ class ContinuousBFN(nn.Module):
         i = t.randint(1, n + 1, (x.size(0),)).to(x.device)
         i = self._pad_to_dim(i)
         time = (i - 1) / n
-        gamma = 1.0 - s1.pow(2.0 * time)
+        gamma = 1 - s1.pow(2.0 * time)
+        mean = gamma * x
+        std = (gamma * (1 - gamma)).sqrt()
+        mu = mean + std * t.randn_like(mean)
+        x_pred = self.cts_output_prediction(mu, time, gamma, cond)
+        diff = (x - x_pred).pow(2.0).sum(-1).sqrt()
+        loss = ((n * (s1.pow(2.0 / n))) / 2.0 * s1.pow((2.0 * i) / n)) * diff
+
+        """gamma = 1.0 - s1.pow(2.0 * time)
         mask = gamma.view(-1) != 0
-        mu = t.zeros_like(x)
+        mean = t.zeros_like(x)
         gnz = gamma[mask]  # gamma non-zero
         std = (gnz * (1 - gnz)).sqrt()
-        mu[mask] = gnz * x[mask] + std * t.randn_like(x[mask])
-        x_pred = t.zeros_like(mu)
-        cts_output = self.cts_output_prediction(
-            mu[mask],
-            time[mask],
-            gamma[mask],
-            cond[mask],
-            cond_scale,
-            rescaled_phi,
-        )
+        mean[mask] = gnz * x[mask] + std * t.randn_like(x[mask])
+        x_pred = t.zeros_like(mean)
+        cts_output = self.cts_output_prediction(mean[mask], time[mask], gamma[mask], cond[mask])
         x_pred[mask] = cts_output
         loss = (n * (1.0 - s1.pow(2.0 / n))) / (2.0 * s1.pow(2.0 * i / n))
         diff = (x - x_pred).flatten(1).pow(2.0).sum(-1).sqrt()
-        loss = loss * diff
+        loss = loss * diff"""
         return loss
 
     @t.inference_mode()

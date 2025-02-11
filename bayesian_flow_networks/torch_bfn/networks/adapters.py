@@ -15,9 +15,11 @@
 import math
 from typing import Tuple
 
+
 import torch
 from torch import Tensor
 from torch import nn
+
 
 from torch_bfn.utils import sandwich, pe_encode, pe_encode_float
 
@@ -163,3 +165,4 @@ class OutputAdapter(nn.Module):
             output.size(0), -1, self.output_channels, self.output_height
         )
     
+
