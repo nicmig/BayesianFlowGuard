@@ -39,9 +39,7 @@ class BFNetwork(nn.Module):
     def forward(
         self,
         x: Tensor["B", "D"],
-        time: Tensor["B"],
-        cond: Optional[Tensor["B", "C"]] = None,
-        cond_drop_prob: Optional[float] = None,
+        time: Tensor["B"]
     ) -> Tensor["B", "D"]:
         """Returns a value of the same shape as x (e.g. predicts the noise
         applied to x) at time t with optional conditioning information.
@@ -49,9 +47,6 @@ class BFNetwork(nn.Module):
         Args:
             x: the current parameter vector
             time: current timestep
-            cond: conditioning information
-            cond_drop_prob: probability of dropping conditioning info out for
-                classifier-free guidance.
 
         Returns:
             Tensor["B", "D"]: updated parameter vector
@@ -69,9 +64,7 @@ class DiscreteBFNetwork(BFNetwork):
     def forward(
         self,
         x: Tensor["B", "D", "K"],
-        time: Tensor["B"],
-        cond: Optional[Tensor["B", "C"]],
-        cond_drop_prob: Optional[float] = None,
+        time: Tensor["B"]
     ) -> Tensor["B", "D", "K"]:
         raise NotImplementedError
 
@@ -114,12 +107,7 @@ class ContinuousBFN(nn.Module):
             (bs, *self.dim), device=self.device, dtype=self.dtype
         )
         test_time = t.rand((bs,), device=self.device, dtype=self.dtype)
-        # We use the presence of cond_dim as a way to identify conditional models
-        if net.is_conditional_model:
-            classes = t.randint(0, net.cond_dim, (bs, 1), device=self.device)
-        else:
-            classes = None
-        out = self.net(test_batch, test_time, classes)
+        out = self.net(test_batch, test_time)
         assert out.shape == (bs, *self.dim)
 
     def _pad_to_dim(self, a: Tensor["B"]) -> Tensor["B", "1*dim"]:
@@ -130,7 +118,6 @@ class ContinuousBFN(nn.Module):
         mu: Tensor["B", "D"],
         time: Tensor["B", 1],
         gamma: Tensor["B", 1],
-        cond: Optional[Tensor["B", "C"]] = None,
         t_min=1e-10,
         x_min=-1.0,
         x_max=1.0,
@@ -138,10 +125,7 @@ class ContinuousBFN(nn.Module):
         assert (time >= 0).all() and (time <= 1).all()
         assert mu.dim() == time.dim()
         zeros = t.zeros_like(mu)
-        if cond is not None:
-            eps = self.net(mu, time.view(-1), cond)
-        else:
-            eps = self.net(mu, time.view(-1))
+        eps = self.net(mu, time.view(-1))
         x = (mu / gamma) - t.sqrt((1.0 - gamma) / gamma) * eps
         x = t.clip(x, x_min, x_max)
         return t.where(time < t_min, zeros, x)
@@ -149,14 +133,12 @@ class ContinuousBFN(nn.Module):
     def loss(
         self,
         x: Tensor["B", "D"],
-        cond: Optional[Tensor["B", "C"]] = None,
         sigma_1: float = 0.002,
     ) -> Tensor["B"]:
         """Continuous-time loss function; L∞(t)
 
         Args:
             x: training data
-            cond: an optional class / conditioning vector
             sigma_1: standard deviation at t=1
 
         Returns:
@@ -168,7 +150,7 @@ class ContinuousBFN(nn.Module):
         gamma = 1.0 - s1.pow(2.0 * time)
         std = (gamma * (1 - gamma) + self.eps).sqrt()
         mean = gamma * x + std * t.randn_like(x)
-        x_pred = self.cts_output_prediction(mean, time, gamma, cond)
+        x_pred = self.cts_output_prediction(mean, time, gamma)
         diff = (x - x_pred).flatten(1).pow(2.0).sum(-1).sqrt()
         loss = -(s1.log() * diff / s1.pow(2 * time.view(-1)))
         return loss
@@ -176,7 +158,6 @@ class ContinuousBFN(nn.Module):
     def discrete_loss(
         self,
         x: Tensor["B", "D"],
-        cond: Optional[Tensor["B", "C"]] = None,
         sigma_1: float = 0.002,
         n: int = 30,
     ) -> Tensor["B"]:
@@ -199,7 +180,7 @@ class ContinuousBFN(nn.Module):
         mean = gamma * x
         std = (gamma * (1 - gamma)).sqrt()
         mu = mean + std * t.randn_like(mean)
-        x_pred = self.cts_output_prediction(mu, time, gamma, cond)
+        x_pred = self.cts_output_prediction(mu, time, gamma)
         diff = (x - x_pred).pow(2.0).sum(-1).sqrt()
         loss = ((n * (s1.pow(2.0 / n))) / 2.0 * s1.pow((2.0 * i) / n)) * diff
 
@@ -222,19 +203,10 @@ class ContinuousBFN(nn.Module):
         self,
         n_samples: int = 10,
         sigma_1: float = 0.001,
-        n_timesteps: int = 20,
-        cond: Optional[Tensor["Y", "cond_dim"]] = None,
-        cond_scale: Optional[float] = None,  # 1.
-        rescaled_phi: Optional[float] = None,  # 0.0,
+        n_timesteps: int = 20
     ) -> Union[Tensor["n_samples", "dim"], Tensor["n_samples", "Y", "dim"]]:
-        if exists(cond):
-            if cond.ndim == 1:
-                cond = cond[:, None]
-            n_cond = cond.size(0)
-            cond = cond.repeat_interleave(n_samples, 0)
-            batch = cond.size(0)
-        else:
-            batch = n_samples
+       
+        batch = n_samples
 
         self.net.eval()
         tkwargs = {"device": self.device, "dtype": self.dtype}
@@ -245,21 +217,16 @@ class ContinuousBFN(nn.Module):
             time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
             time = self._pad_to_dim(time)
             gamma = 1 - s1.pow(2 * time)
-            x = self.cts_output_prediction(
-                mu, time, gamma, cond, cond_scale, rescaled_phi
-            )
+            x = self.cts_output_prediction(mu, time, gamma)
             alpha = s1.pow(-2 * i / n_timesteps) * (1 - s1.pow(2 / n_timesteps))
             std = (1 / alpha + self.eps).sqrt()
             y = x + std * t.randn_like(x)
             mu = (rho * mu + alpha * y) / (rho + alpha)
             rho = rho + alpha
         t1 = self._pad_to_dim(t.tensor((1,), **tkwargs))
-        outputs = self.cts_output_prediction(
-            mu, t1, 1 - s1.pow(2.0), cond, cond_scale, rescaled_phi
-        )
+        outputs = self.cts_output_prediction(mu, t1, 1 - s1.pow(2.0))
         self.net.train()
-        if cond is not None:
-            outputs = outputs.view(n_cond, n_samples, *outputs.shape[1:])
+    
         return outputs
 
 
@@ -325,37 +292,20 @@ class DiscreteBFN(nn.Module):
         self,
         theta: Tensor["B", "D", "K", bool], # parameter for each class
         time: Tensor["B"],
-        cond: Optional[Tensor["B", "C"]] = None,
-        cond_scale: Optional[float] = None,
-        rescaled_phi: Optional[float] = None,
     ) -> Tensor["B", "D", "K"]:
         """Returns the logits of the output distribution."""
         assert (time >= 0).all() and (time <= 1).all()
        
         # Rescale theta from [0,1] to [-1,1] range
         theta = (2 * theta) - 1        
-        if cond is not None:
-            if exists(cond_scale) or exists(rescaled_phi):
-                phi_logits = self.net.forward_with_cond_scale(
-                theta,
-                time.view(-1),
-                cond,
-                cond_scale=default(cond_scale, 1.0),
-                rescaled_phi=default(rescaled_phi, 0.0),
-                )
-            else:
-                phi_logits = self.net(theta, time.view(-1), cond)
-        else:
-            phi_logits = self.net(theta, time.view(-1))
+
+        phi_logits = self.net(theta, time.view(-1))
         return phi_logits
 
     def loss(
         self,
         x: Tensor["B", "D", int],
         beta_1: Optional[float] = None,
-        cond: Optional[Tensor["B", "C"]] = None,
-        cond_scale: Optional[float] = None,
-        rescaled_phi: Optional[float] = None,
     ) -> Tensor["B"]:
         """Continuous-time loss for discrete data"""
         beta_1 = default(beta_1, self.beta_1)
@@ -375,7 +325,7 @@ class DiscreteBFN(nn.Module):
         std = (beta_t * self.K).view(-1, 1, 1).sqrt()
         y_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(y_samples, -1)
-        out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi)
+        out_logits = self.discrete_output_dist(theta, time)
         out_probs = t.softmax(out_logits, axis=-1)
         diff = (e_x - out_probs).pow(2.0).sum(-1).sqrt()
         loss = ((alpha_t.unsqueeze(-1)/2) * diff).mean(1, keepdims=True) # (batch_size, 1)
@@ -384,11 +334,8 @@ class DiscreteBFN(nn.Module):
     def discrete_loss(
         self,
         x: Tensor["B", "D", int],
-        cond: Optional[Tensor["B", "C"]] = None,
         beta_1: Optional[float] = None,
         n: int = 30,
-        cond_scale: Optional[float] = None,
-        rescaled_phi: Optional[float] = None,
     ) -> Tensor["B"]:
         """Discrete-time loss for discrete data.
         Args:
@@ -415,7 +362,7 @@ class DiscreteBFN(nn.Module):
         std = (beta * self.K).view(-1, 1, 1).sqrt()
         yp_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(yp_samples, -1)
-        out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi) # probability of the output_params
+        out_logits = self.discrete_output_dist(theta, time) # probability of the output_params
         out_probs = t.softmax(out_logits, axis= -1)
         # we want a mixed distribution of the predicted noise from our network and our current guess for the distribution 
         alpha = beta_1 * ((2 * i - 1) / n**2)
@@ -442,19 +389,10 @@ class DiscreteBFN(nn.Module):
         n_samples: int = 10,
         beta_1: Optional[float] = None,
         n_timesteps: int = 20,
-        cond: Optional[Tensor["Y", "C"]] = None,
-        cond_scale: Optional[float] = None,
-        rescaled_phi: Optional[float] = None,
         sampling_strategy: str = "default",
     ) -> Union[Tensor["n_samples", "dim"], Tensor["n_samples", "Y", "dim"]]:
-        if exists(cond):
-            if cond.ndim == 1:
-                cond = cond[:, None]
-            n_cond = cond.size(0)
-            cond = cond.repeat_interleave(n_samples, 0)
-            batch = cond.size(0)
-        else:
-            batch = n_samples
+
+        batch = n_samples
 
         self.net.eval()
         tkwargs = {"device": self.device, "dtype": self.dtype}
@@ -465,7 +403,7 @@ class DiscreteBFN(nn.Module):
             for i in range(1, n_timesteps + 1):
                 time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
                 time = self._pad_to_dim(time)
-                out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi)
+                out_logits = self.discrete_output_dist(theta, time)
                 out_probs = t.softmax(out_logits, axis=-1)
                 out_dist = Categorical(probs=out_probs)
                 k_samples = out_dist.sample((1,)).squeeze(0)
@@ -475,7 +413,7 @@ class DiscreteBFN(nn.Module):
                 y = alpha * (self.K * e_k - 1) + std * t.randn_like(std)
                 theta_prime = y.exp() * theta
                 theta = t.softmax(theta_prime, -1)
-            out_logits = self.discrete_output_dist(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
+            out_logits = self.discrete_output_dist(theta, t.tensor((1,), **tkwargs))
             out_probs = t.softmax(out_logits, axis= -1)
             out_sample = t.argmax(out_probs, axis=-1)
         elif sampling_strategy == "ODE":
@@ -489,19 +427,17 @@ class DiscreteBFN(nn.Module):
                     theta = t.softmax(y_0, axis=-1)
                 else:
                     theta = t.softmax(y, axis=-1)
-                out_logits = self.discrete_output_dist(theta, time, cond, cond_scale, rescaled_phi)
+                out_logits = self.discrete_output_dist(theta, time)
                 out_probs = t.softmax(out_logits, axis= -1)
                 beta_s = beta_1 * s ** 2.0
                 y = beta_s * (self.K * out_probs -1) + t.sqrt(self.K * beta_s) * z
             
             theta = t.softmax(y, axis=-1)
-            out_logits = self.discrete_output_dist(theta, t.tensor((1,), **tkwargs), cond, cond_scale, rescaled_phi)
+            out_logits = self.discrete_output_dist(theta, t.tensor((1,), **tkwargs))
             out_probs = t.softmax(out_logits, axis=-1)
             out_sample = t.argmax(out_probs, axis=-1)
 
         self.net.train()
-        if exists(cond):
-            out_sample = out_sample.view(n_cond, n_samples, *self.dim)
         return out_sample.view(n_samples, *self.dim)
     
 
