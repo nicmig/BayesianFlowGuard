@@ -548,8 +548,8 @@ class classicUNet(nn.Module):
 
     def __init__(
         self,
-        #input_adapter,
-        #output_adapter,
+        input_adapter,
+        output_adapter,
         image_size=28,
         in_channels=3,
         model_channels=128,
@@ -568,8 +568,8 @@ class classicUNet(nn.Module):
         use_scale_shift_norm=False,
     ):
         super().__init__()
-        #self.input_adapter = input_adapter
-        #self.output_adapter = output_adapter
+        self.input_adapter = input_adapter
+        self.output_adapter = output_adapter
 
         if num_heads_upsample == -1:
             num_heads_upsample = num_heads
@@ -719,23 +719,26 @@ class classicUNet(nn.Module):
         :param y: an [N] Tensor of labels, if class-conditional.
         :return: an [N x C x ...] Tensor of outputs.
         """
-        #flat_x = self.input(x, timesteps)
-        if self.dims == 3:
+        flat_x = self.input_adapter(x, timesteps)
+        x = flat_x.reshape(flat_x.size(0), self.image_size, self.image_size, self.in_channels)
+        x_perm = x.permute(0, 3, 1, 2).contiguous()
+        timesteps = timesteps.float().flatten(start_dim=1)[:,0]
+        """if self.dims == 3:
             new_x = x.reshape(x.size(0), self.in_channels, self.K, self.image_size, self.image_size).contiguous()
         else:
-            new_x = x.reshape(x.size(0), self.in_channels, self.image_size, self.image_size).contiguous()
+            new_x = x.reshape(x.size(0), self.in_channels, self.image_size, self.image_size).contiguous()"""
         #timesteps = timesteps.flatten(start_dim=1)[: ,0] * 4000
         assert (y is not None) == (
             self.num_classes is not None
         ), "must specify y if and only if the model is class-conditional"
         hs = []
-        emb = self.time_embed(timestep_embedding(timesteps, self.model_channels))
+        emb = self.time_embed(timestep_embedding(timesteps + 0.001, self.model_channels))
 
         if self.num_classes is not None:
             assert y.shape == (x.shape[0],)
             emb = emb + self.label_emb(y)
 
-        h = new_x.type(self.inner_dtype)
+        h = x_perm.type(self.inner_dtype)
         for module in self.input_blocks:
             h = module(h, emb)
             hs.append(h)
@@ -748,8 +751,11 @@ class classicUNet(nn.Module):
             out = self.out(h).permute(0, 1, 3, 4, 2).contiguous()
             out = out.reshape(out.size(0), -1, out.size(-1))
         else:
-            out = self.out(h)
-            out = out.reshape(out.size(0), -1)
+            out = sandwich(self.out(h).permute(0, 2, 3, 1).contiguous())
+            if self.K == 2:
+                out = out.reshape(out.size(0), -1, self.K)
+            else:
+                out = out.output_adapter(out)
         return out
 
     def get_feature_vectors(self, x, timesteps, y=None):
