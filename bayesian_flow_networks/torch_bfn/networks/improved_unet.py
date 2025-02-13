@@ -751,7 +751,7 @@ class improvedUNetModel(nn.Module):
         out = sandwich(self.out(h).permute(0, 2, 3, 1).contiguous())
         if self.skip:
             out = th.cat([sandwich(x), out], -1)
-        #out = self.output_adapter(out)
+        out = self.output_adapter(out)
         return out
 
     def get_feature_vectors(self, x, timesteps, y=None):
