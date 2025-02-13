@@ -19,3 +19,5 @@ Networks.
 from torch_bfn.networks.improved_unet import *
 from torch_bfn.networks.transformers import *
 from torch_bfn.networks.classic_unet import *
+from torch_bfn.networks.adapters import *
+from torch_bfn.networks.unet_vdm import *

@@ -18,4 +18,4 @@ https://arxiv.org/abs/2308.07037
 
 
 from torch_bfn.bfn import ContinuousBFN, DiscreteBFN
-from torch_bfn.networks import GPT, classicUNet
+from torch_bfn.networks import GPT, classicUNet, FourierImageInputAdapter, OutputAdapter, TextInputAdapter, UNetVDM
