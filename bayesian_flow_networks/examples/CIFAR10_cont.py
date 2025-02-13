@@ -7,7 +7,7 @@ from torchvision import datasets, transforms
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from torch_bfn.networks import classicUNet
+from torch_bfn.networks import classicUNet, FourierImageInputAdapter, OutputAdapter, UNetVDM
 from torch_bfn.bfn import ContinuousBFN
 from torch_bfn.utils import str_to_torch_dtype, EMA
 
@@ -17,6 +17,12 @@ transform = transforms.Compose([
     transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
 ])
 
+def back_transform(x):
+    # Undo normalization by multiplying by std and adding mean
+    x = x * 0.5 + 0.5
+    # Clamp values to valid image range [0,1]
+    return t.clamp(x, 0, 1)
+
 def get_CIFAR() -> DataLoader:
     # Load CIFAR10 training and test sets
     trainset = datasets.CIFAR10(root='./data', train=True, download=True, transform=transform)
@@ -24,19 +30,22 @@ def get_CIFAR() -> DataLoader:
 
     # Create data loaders
     batch_size = 32
-    trainloader = DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=2)
+    trainloader = DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=8)
     testloader = DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=2)
     return trainloader
 
 def dcn(x: t.Tensor) -> np.ndarray:
-    return x.squeeze(0).detach().cpu().numpy()
+    return x.squeeze(0).detach().cpu().numpy().transpose(1, 2, 0)
 
 
 def plot_samples(samples: t.Tensor, fpath: str = "outputs/mnist_samples.png"):
     n = len(samples)
     fig, ax = plt.subplots(1, n, figsize=(n * 4, 4), dpi=150)
-    for i in range(n):
-        ax[i].imshow(dcn(samples[i]))
+    if n ==1:
+        ax.imshow(dcn(back_transform(samples[0])))
+    else:
+        for i in range(n):
+            ax[i].imshow(dcn(back_transform(samples[i])))
     os.makedirs(os.path.dirname(fpath), exist_ok=True)
     plt.tight_layout()
     plt.savefig(fpath)
@@ -81,6 +90,9 @@ def train(
             ema.update(model)
             pbar.set_postfix({"loss": loss.item()})
             train.epoch_losses[epoch].append(loss.item())
+        # Calculate and print average loss for this epoch
+        avg_epoch_loss = sum(train.epoch_losses[epoch]) / len(train.epoch_losses[epoch])
+        print(f"Epoch {epoch+1} average loss: {avg_epoch_loss:.4f}")
 
     # At the end of training, plot the average losses
     avg_losses = [sum(epoch_loss)/len(epoch_loss) for epoch_loss in train.epoch_losses]
@@ -96,8 +108,8 @@ def train(
             assert loss is not None
             print(loss.item())
             samples = model.sample(
-                1,
-                sigma_1=1e-5,
+                5,
+                sigma_1=1e-6,
                 n_timesteps=20,
             ).squeeze(1)
             plot_samples(samples, f"outputs/mnist_samples_{epoch:03d}.png")
@@ -108,13 +120,26 @@ if __name__ == "__main__":
     train_loader = get_CIFAR()
     device = "cuda:0"
     dtype = "float32"
+    input_adapter = FourierImageInputAdapter(input_channels=3, input_shape=[32, 32], output_height=3, add_mask=False, add_pos_feats=False)
+    output_adapter = OutputAdapter(input_height=131, output_channels=3, output_height=1)
 
-    net = classicUNet(
+    """net = classicUNet(
+    input_adapter=input_adapter,
     image_size=32,
     in_channels=3,
     out_channels=3,
     num_res_blocks=3,
     dropout=0.2
+    )"""
+
+    net = UNetVDM(
+        input_adapter=input_adapter,
+        output_adapter=output_adapter,
+        embedding_dim=128,
+        input_channels=3,
+        n_blocks=32,
+        norm_groups=32,
+        image_size=32,
     )
 
     model = ContinuousBFN(
@@ -124,9 +149,9 @@ if __name__ == "__main__":
     dtype_str=dtype
     )
 
-    """samples = model.sample(
-        1, sigma_1=1e-5, n_timesteps=20, sampling_strategy="ODE").squeeze(1)
-    plot_samples(samples, "bayesian_flow_networks/outputs/initial_mnist_samples.png")"""
+    samples = model.sample(
+        1, sigma_1=1e-3, n_timesteps=20).squeeze(1)
+    plot_samples(samples, "bayesian_flow_networks/outputs/initial_mnist_samples.png")
 
     train(
         model=model,
