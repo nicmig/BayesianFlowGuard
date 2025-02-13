@@ -1,4 +1,5 @@
 # Copyright (C) 2025 Niclas Flehmig <niclas.flehmig@ntnu.no>
+# Copyright 2023 NNAISENSE SA
 # Copyright (C) 2023 Maxime Robeyns <dev@maximerobeyns.com>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -24,7 +25,7 @@ from typing import Tuple, Optional, Union
 from torchtyping import TensorType as Tensor
 from torch.distributions import Categorical, Normal, MixtureSameFamily
 
-from torch_bfn.utils import str_to_torch_dtype, exists, default
+from torch_bfn.utils import str_to_torch_dtype, exists, default, sandwich
 
 
 class BFNetwork(nn.Module):
@@ -100,15 +101,11 @@ class ContinuousBFN(nn.Module):
         self.eps = eps if eps < dtype_eps else dtype_eps
         self.net = net
         self.net = net.to(self.device, self.dtype)
-        #self.net.train()
-
-    def _pad_to_dim(self, a: Tensor["B"]) -> Tensor["B", "1*dim"]:
-        return a.view(a.shape[0], *((1,) * len(self.dim)))
 
     def cts_output_prediction(
         self,
         mu: Tensor["B", "D"],
-        time: Tensor["B", 1],
+        time: Tensor["B", "D"],
         gamma: Tensor["B", 1],
         t_min=1e-6,
         x_min=-1.0,
@@ -116,11 +113,12 @@ class ContinuousBFN(nn.Module):
     ) -> Tensor["B", "D"]:
         assert (time >= 0).all() and (time <= 1).all()
         assert mu.dim() == time.dim()
-        zeros = t.zeros((1, mu.size(-1)), device=mu.device)
-        eps = self.net(mu, time.view(-1))
-        x = (mu / gamma) - t.sqrt((1.0 - gamma) / gamma) * eps
-        x_pred = t.clamp(x, x_min, x_max)
-        return t.where(time < t_min, zeros, x_pred)
+        noise = self.net(mu, time)
+        noise = sandwich(noise)
+        mask = (time < t_min).unsqueeze(-1)
+        x_pred_mean = (mu / (gamma + self.eps)).unsqueeze(-1) - t.sqrt((1.0 - gamma) / (gamma + self.eps)).unsqueeze(-1) * noise
+        x_pred_mean = t.where(mask, 0 * x_pred_mean, x_pred_mean)
+        return x_pred_mean.squeeze(-1).clip(min=x_min, max=x_max)
 
     def loss(
         self,
@@ -132,11 +130,11 @@ class ContinuousBFN(nn.Module):
         Args:
             x: training data
             sigma_1: standard deviation at t=1
-
         Returns:
-            Tensor["B"]: batch loss
+            Tensor["B"]: loss
         """
         time = t.rand(x.size(0), device=x.device, dtype=self.dtype).unsqueeze(-1)
+        time = (t.ones_like(x).flatten(start_dim=1) * time).reshape_as(x)
         time = time.flatten(start_dim=1).float()
         flat_target = x.flatten(start_dim=1)
         post_variance = t.pow(sigma_1, 2.0*time)
@@ -145,10 +143,7 @@ class ContinuousBFN(nn.Module):
         mu = gamma * flat_target + std * t.randn_like(flat_target)
         x_pred = self.cts_output_prediction(mu, time, gamma)
         mse_loss = (x_pred - flat_target).square()
-        loss = (- (math.log(sigma_1) * mse_loss) / post_variance).mean(1, keepdim=True)
-        """diff = (flat_target - x_pred).pow(2.0).sum(-1).sqrt()
-        loss = - (math.log(sigma_1) * diff.unsqueeze(-1)) / post_variance"""
-        # loss shape is (batch_size, 1)
+        loss = - (math.log(sigma_1) * mse_loss) / post_variance
         return loss.mean()
 
     def discrete_loss(
@@ -168,10 +163,22 @@ class ContinuousBFN(nn.Module):
         Returns:
             Tensor["B"]: batch loss
         """
-        # HAVE TO TEST FIRST
-        s1 = t.tensor([sigma_1], device=x.device)
+        # NEED TO BE TESTED
+        i = t.randint(0, n, x.size(0), device=x.device).unsqueeze(-1)
+        time = i / n
+        time = (t.ones_like(x).flatten(start_dim=1) * time).reshape_as(x)
+        flat_target = x.flatten(start_dim=1)
+        gamma = 1 - t.pow(sigma_1, 2.0*time)
+        mean = gamma * flat_target
+        std = ((gamma + self.eps) * (1 - (gamma + self.eps))).sqrt()
+        mu = mean + std * t.randn_like(mean)
+        x_pred_mean = self.cts_output_prediction(mu, time, gamma)
+        mse_loss = (x_pred_mean - flat_target).square()
+        alpha = n * (1 - t.pow(sigma_1, 2 / n)) / 2.0 * (t.pow(sigma_1, 2.0 * i / n))
+        loss = alpha * mse_loss
+        """s1 = t.tensor([sigma_1], device=x.device)
         i = t.randint(1, n + 1, (x.size(0),)).to(x.device)
-        i = self._pad_to_dim(i)
+        #i = self._pad_to_dim(i)
         time = (i - 1) / n
         gamma = 1 - s1.pow(2.0 * time)
         mean = gamma * x
@@ -179,8 +186,8 @@ class ContinuousBFN(nn.Module):
         mu = mean + std * t.randn_like(mean)
         x_pred = self.cts_output_prediction(mu, time, gamma)
         diff = (x - x_pred).pow(2.0).sum(-1).sqrt()
-        loss = ((n * (s1.pow(2.0 / n))) / 2.0 * s1.pow((2.0 * i) / n)) * diff
-        return loss
+        loss = ((n * (s1.pow(2.0 / n))) / 2.0 * s1.pow((2.0 * i) / n)) * diff"""
+        return loss.mean()
 
     @t.inference_mode()
     def sample(
@@ -194,24 +201,25 @@ class ContinuousBFN(nn.Module):
 
         self.net.eval()
         tkwargs = {"device": self.device, "dtype": self.dtype}
-        s1 = t.tensor((sigma_1,), **tkwargs)
-        mu = t.zeros((batch, *self.dim), **tkwargs)
+        mu = t.zeros((batch, *self.dim), **tkwargs).flatten(start_dim=1)
         rho = 1.0
         for i in range(1, n_timesteps + 1):
-            time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
-            time = self._pad_to_dim(time)
-            gamma = 1 - s1.pow(2 * time)
-            x = self.cts_output_prediction(mu, time, gamma)
-            alpha = s1.pow(-2 * i / n_timesteps) * (1 - s1.pow(2 / n_timesteps))
-            std = (1 / alpha + self.eps).sqrt()
+            time = t.ones((batch, *self.dim), **tkwargs) * ((i - 1) / n_timesteps)
+            time_flat = time.flatten(start_dim=1)
+            post_variance = t.pow(sigma_1, 2.0*time_flat)
+            gamma = 1 - post_variance
+            x = self.cts_output_prediction(mu, time_flat, gamma)
+            alpha = math.pow(sigma_1, (-2.0 * i / n_timesteps)) * (1 - math.pow(sigma_1, 2.0 / n_timesteps))
+            std = math.sqrt((1 / (alpha + self.eps)))
             y = x + std * t.randn_like(x)
             mu = (rho * mu + alpha * y) / (rho + alpha)
             rho = rho + alpha
-        t1 = self._pad_to_dim(t.tensor((1,), **tkwargs))
-        outputs = self.cts_output_prediction(mu, t1, 1 - s1.pow(2.0))
-        self.net.train()
-    
-        return outputs
+        time_1 = t.ones((batch, *self.dim), **tkwargs)
+        time_1_flat = time_1.flatten(start_dim=1)
+        post_variance = t.pow(sigma_1, 2.0*time_1_flat)
+        gamma = 1 - post_variance
+        outputs = self.cts_output_prediction(mu, time_1_flat, gamma)
+        return outputs.reshape((batch, *self.dim))
 
 
 class DiscreteBFN(nn.Module):
@@ -283,7 +291,8 @@ class DiscreteBFN(nn.Module):
         # Rescale theta from [0,1] to [-1,1] range
         theta = (2 * theta) - 1        
 
-        phi_logits = self.net(theta, time.view(-1))
+        #phi_logits = self.net(theta, time.view(-1))
+        phi_logits = self.net(theta, time)
         return phi_logits
 
     def loss(
@@ -404,9 +413,11 @@ class DiscreteBFN(nn.Module):
             z = t.randn((batch, sample_length, self.K), **tkwargs)
             y_0 = t.zeros((batch, sample_length, self.K), **tkwargs)
             for i in range(n_timesteps + 1):
-                time = t.tensor((i / n_timesteps,), **tkwargs)
-                time = self._pad_to_dim(time)
-                s = t.tensor(((i + 1) / n_timesteps,), **tkwargs)
+                time = t.ones((batch, sample_length*self.K), **tkwargs) * (i / n_timesteps)
+                #time = t.tensor((i / n_timesteps,), **tkwargs).unsqueeze(-1)
+                #time = self._pad_to_dim(time)
+                #s = t.tensor(((i + 1) / n_timesteps,), **tkwargs)
+                s = t.ones((batch, sample_length*self.K), **tkwargs) * (i + 1) / n_timesteps
                 if i == 0:
                     theta = t.softmax(y_0, axis=-1)
                 else:
