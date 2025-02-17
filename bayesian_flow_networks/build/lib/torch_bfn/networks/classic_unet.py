@@ -21,11 +21,6 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
-#
-# Modifications:
-# - Added data_adapters to UNetModel to preprocess the inputs and postprocess the outputs
-# - Added the `skip` option to concat the input and output of the network before the final projection
-# - Replaced `timesteps` argument of `UNetModel.forward()` with time `t`, which is used to compute the `timesteps`
 
 from abc import abstractmethod
 
@@ -36,9 +31,13 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from utils import sandwich
 
 from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
+
+
+from torch_bfn.utils import sandwich
+
+__all__ = ["classicUNet"]
 
 """
 Helpers to train with 16-bit precision.
@@ -107,7 +106,6 @@ def zero_grad(model_params):
         if param.grad is not None:
             param.grad.detach_()
             param.grad.zero_()
-
 
 # PyTorch 1.7 has SiLU, but we support PyTorch 1.5.
 class SiLU(nn.Module):
@@ -270,7 +268,6 @@ class CheckpointFunction(th.autograd.Function):
         del output_tensors
         return (None, None) + input_grads
 
-
 class TimestepBlock(nn.Module):
     """
     Any module where forward() takes timestep embeddings as a second argument.
@@ -319,7 +316,9 @@ class Upsample(nn.Module):
     def forward(self, x):
         assert x.shape[1] == self.channels
         if self.dims == 3:
-            x = F.interpolate(x, (x.shape[2], x.shape[3] * 2, x.shape[4] * 2), mode="nearest")
+            x = F.interpolate(
+                x, (x.shape[2], x.shape[3] * 2, x.shape[4] * 2), mode="nearest"
+            ) # error occurrs here, upsampling happens in the last dimension
         else:
             x = F.interpolate(x, scale_factor=2, mode="nearest")
         if self.use_conv:
@@ -404,13 +403,17 @@ class ResBlock(TimestepBlock):
             normalization(self.out_channels),
             SiLU(),
             nn.Dropout(p=dropout),
-            zero_module(conv_nd(dims, self.out_channels, self.out_channels, 3, padding=1)),
+            zero_module(
+                conv_nd(dims, self.out_channels, self.out_channels, 3, padding=1)
+            ),
         )
 
         if self.out_channels == channels:
             self.skip_connection = nn.Identity()
         elif use_conv:
-            self.skip_connection = conv_nd(dims, channels, self.out_channels, 3, padding=1)
+            self.skip_connection = conv_nd(
+                dims, channels, self.out_channels, 3, padding=1
+            )
         else:
             self.skip_connection = conv_nd(dims, channels, self.out_channels, 1)
 
@@ -422,7 +425,9 @@ class ResBlock(TimestepBlock):
         :param emb: an [N x emb_channels] Tensor of timestep embeddings.
         :return: an [N x C x ...] Tensor of outputs.
         """
-        return checkpoint(self._forward, (x, emb), self.parameters(), self.use_checkpoint)
+        return checkpoint(
+            self._forward, (x, emb), self.parameters(), self.use_checkpoint
+        )
 
     def _forward(self, x, emb):
         h = self.in_layers(x)
@@ -488,7 +493,9 @@ class QKVAttention(nn.Module):
         ch = qkv.shape[1] // 3
         q, k, v = th.split(qkv, ch, dim=1)
         scale = 1 / math.sqrt(math.sqrt(ch))
-        weight = th.einsum("bct,bcs->bts", q * scale, k * scale)  # More stable with f16 than dividing afterwards
+        weight = th.einsum(
+            "bct,bcs->bts", q * scale, k * scale
+        )  # More stable with f16 than dividing afterwards
         weight = th.softmax(weight.float(), dim=-1).type(weight.dtype)
         return th.einsum("bts,bcs->bct", weight, v)
 
@@ -512,11 +519,11 @@ class QKVAttention(nn.Module):
         # We perform two matmuls with the same number of ops.
         # The first computes the weight matrix, the second computes
         # the combination of the value vectors.
-        matmul_ops = 2 * b * (num_spatial**2) * c
+        matmul_ops = 2 * b * (num_spatial ** 2) * c
         model.total_ops += th.DoubleTensor([matmul_ops])
 
 
-class UNetModel(nn.Module):
+class classicUNet(nn.Module):
     """
     The full UNet model with attention and timestep embedding.
 
@@ -541,28 +548,28 @@ class UNetModel(nn.Module):
 
     def __init__(
         self,
-        data_adapters,
-        image_size=32,
+        #input_adapter,
+        #output_adapter,
+        image_size=28,
         in_channels=3,
         model_channels=128,
         out_channels=128,
         num_res_blocks=3,
         attention_resolutions=[8, 16],
         dropout=0,
-        channel_mult=(1, 2, 2, 2),
+        channel_mult=(1, 2, 4, 8),
         conv_resample=True,
         dims=2,
-        skip=True,
         num_classes=None,
+        K=None,
         use_checkpoint=False,
-        num_heads=4,
+        num_heads=1,
         num_heads_upsample=-1,
         use_scale_shift_norm=False,
-        project_input=False,
     ):
         super().__init__()
-        self.input_adapter = data_adapters["input_adapter"]
-        self.output_adapter = data_adapters["output_adapter"]
+        #self.input_adapter = input_adapter
+        #self.output_adapter = output_adapter
 
         if num_heads_upsample == -1:
             num_heads_upsample = num_heads
@@ -571,20 +578,17 @@ class UNetModel(nn.Module):
         self.in_channels = in_channels
         self.model_channels = model_channels
         self.out_channels = out_channels
+        self.dims = dims
         self.num_res_blocks = num_res_blocks
         self.attention_resolutions = attention_resolutions
         self.dropout = dropout
         self.channel_mult = channel_mult
         self.conv_resample = conv_resample
         self.num_classes = num_classes
+        self.K = K
         self.use_checkpoint = use_checkpoint
         self.num_heads = num_heads
         self.num_heads_upsample = num_heads_upsample
-        self.skip = skip
-        self.project_input = project_input
-        if project_input:
-            self.input_projection = nn.Linear(self.in_channels, self.model_channels)
-            in_channels = self.model_channels
 
         time_embed_dim = model_channels * 4
         self.time_embed = nn.Sequential(
@@ -597,7 +601,9 @@ class UNetModel(nn.Module):
             self.label_emb = nn.Embedding(num_classes, time_embed_dim)
 
         self.input_blocks = nn.ModuleList(
-            [TimestepEmbedSequential(conv_nd(dims, in_channels, model_channels, 3, padding=1))]
+            [
+                TimestepEmbedSequential(conv_nd(dims, in_channels, model_channels, 3, padding=1))
+            ]
         )
         input_block_chans = [model_channels]
         ch = model_channels
@@ -617,11 +623,13 @@ class UNetModel(nn.Module):
                 ]
                 ch = mult * model_channels
                 if ds in attention_resolutions:
-                    layers.append(AttentionBlock(ch, use_checkpoint=use_checkpoint, num_heads=num_heads))
+                    layers.append(
+                        AttentionBlock(ch, use_checkpoint=use_checkpoint, num_heads=num_heads))
                 self.input_blocks.append(TimestepEmbedSequential(*layers))
                 input_block_chans.append(ch)
             if level != len(channel_mult) - 1:
-                self.input_blocks.append(TimestepEmbedSequential(Downsample(ch, conv_resample, dims=dims)))
+                self.input_blocks.append(
+                    TimestepEmbedSequential(Downsample(ch, conv_resample, dims=dims)))
                 input_block_chans.append(ch)
                 ds *= 2
 
@@ -702,11 +710,7 @@ class UNetModel(nn.Module):
         """
         return next(self.input_blocks.parameters()).dtype
 
-    def forward(
-        self,
-        data: th.Tensor,
-        t: th.Tensor,
-    ) -> th.Tensor:
+    def forward(self, x, timesteps, y=None):
         """
         Apply the model to an input batch.
 
@@ -715,17 +719,15 @@ class UNetModel(nn.Module):
         :param y: an [N] Tensor of labels, if class-conditional.
         :return: an [N x C x ...] Tensor of outputs.
         """
-        y = None
-        flat_x = self.input_adapter(data, t)
-        x = flat_x.reshape(flat_x.size(0), self.image_size, self.image_size, self.in_channels)
-        if self.project_input:
-            x = self.input_projection(x)
-        x_perm = x.permute(0, 3, 1, 2).contiguous()
-        timesteps = t.flatten(start_dim=1)[:, 0] * 4000
+        #flat_x = self.input(x, timesteps)
+        if self.dims == 3:
+            new_x = x.reshape(x.size(0), self.in_channels, self.K, self.image_size, self.image_size).contiguous()
+        else:
+            new_x = x.reshape(x.size(0), self.in_channels, self.image_size, self.image_size).contiguous()
+        #timesteps = timesteps.flatten(start_dim=1)[: ,0] * 4000
         assert (y is not None) == (
             self.num_classes is not None
         ), "must specify y if and only if the model is class-conditional"
-
         hs = []
         emb = self.time_embed(timestep_embedding(timesteps, self.model_channels))
 
@@ -733,7 +735,7 @@ class UNetModel(nn.Module):
             assert y.shape == (x.shape[0],)
             emb = emb + self.label_emb(y)
 
-        h = x_perm.type(self.inner_dtype)
+        h = new_x.type(self.inner_dtype)
         for module in self.input_blocks:
             h = module(h, emb)
             hs.append(h)
@@ -742,10 +744,12 @@ class UNetModel(nn.Module):
             cat_in = th.cat([h, hs.pop()], dim=1)
             h = module(cat_in, emb)
         h = h.type(x.dtype)
-        out = sandwich(self.out(h).permute(0, 2, 3, 1).contiguous())
-        if self.skip:
-            out = th.cat([sandwich(x), out], -1)
-        out = self.output_adapter(out)
+        if self.dims==3:
+            out = self.out(h).permute(0, 1, 3, 4, 2).contiguous()
+            out = out.reshape(out.size(0), -1, out.size(-1))
+        else:
+            out = self.out(h)
+            out = out.reshape(out.size(0), -1)
         return out
 
     def get_feature_vectors(self, x, timesteps, y=None):
@@ -779,3 +783,26 @@ class UNetModel(nn.Module):
             h = module(cat_in, emb)
             result["up"].append(h.type(x.dtype))
         return result
+
+
+class SuperResModel(classicUNet):
+    """
+    A UNetModel that performs super-resolution.
+
+    Expects an extra kwarg `low_res` to condition on a low-resolution image.
+    """
+
+    def __init__(self, in_channels, *args, **kwargs):
+        super().__init__(in_channels * 2, *args, **kwargs)
+
+    def forward(self, x, timesteps, low_res=None, **kwargs):
+        _, _, new_height, new_width = x.shape
+        upsampled = F.interpolate(low_res, (new_height, new_width), mode="bilinear")
+        x = th.cat([x, upsampled], dim=1)
+        return super().forward(x, timesteps, **kwargs)
+
+    def get_feature_vectors(self, x, timesteps, low_res=None, **kwargs):
+        _, new_height, new_width, _ = x.shape
+        upsampled = F.interpolate(low_res, (new_height, new_width), mode="bilinear")
+        x = th.cat([x, upsampled], dim=1)
+        return super().get_feature_vectors(x, timesteps, **kwargs)

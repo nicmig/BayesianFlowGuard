@@ -24,7 +24,6 @@
 #
 # Modifications:
 # - Added data_adapters to UNetVDM to preprocess the inputs and postprocess the outputs
-# - Replaced `timesteps` argument of `UNetModel.forward()` with time `t`, which is used to compute the `timesteps`
 # - Added 1/1000 to t before computing timesteps embeddings so t isn't 0
 # - Added concatenation of input and output of the network before the final projection
 
@@ -32,7 +31,9 @@ import numpy as np
 import torch
 from torch import einsum, nn, pi, softmax
 
-from utils import sandwich
+from torch_bfn.utils import sandwich
+
+__all__ = ["UNetVDM"]
 
 
 @torch.no_grad()
@@ -46,7 +47,8 @@ def zero_init(module: nn.Module) -> nn.Module:
 class UNetVDM(nn.Module):
     def __init__(
         self,
-        data_adapters,
+        input_adapter,
+        output_adapter,
         embedding_dim: int = 128,
         n_blocks: int = 32,
         n_attention_heads: int = 1,
@@ -58,8 +60,8 @@ class UNetVDM(nn.Module):
         image_size: int = 32,
     ):
         super().__init__()
-        self.input_adapter = data_adapters["input_adapter"]
-        self.output_adapter = data_adapters["output_adapter"]
+        self.input_adapter = input_adapter
+        self.output_adapter = output_adapter
         attention_params = dict(
             n_heads=n_attention_heads,
             n_channels=embedding_dim,

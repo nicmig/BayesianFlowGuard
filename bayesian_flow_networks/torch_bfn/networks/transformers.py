@@ -32,9 +32,6 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_bfn.networks.base import (
-    BFNetwork,
-)
 
 __all__ = ["GPT"]
 
@@ -123,7 +120,7 @@ class Block(nn.Module):
         return x
 
 
-class GPT(BFNetwork):
+class GPT(nn.Module):
     def __init__(
         self,
         data_adapters: dict,
