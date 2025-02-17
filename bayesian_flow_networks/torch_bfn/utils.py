@@ -32,28 +32,28 @@ def sandwich(x: Tensor):
 def pe_encode(sequence_length: int, embedding_size: int) -> Tensor:
     """Positional encoding as described in original attention is all you need paper"""
 
-    pe = torch.zeros((sequence_length, embedding_size))
-    pos = torch.arange(sequence_length).unsqueeze(1)
-    pe[:, 0::2] = torch.sin(
-        pos / torch.pow(1000, torch.arange(0, embedding_size, 2, dtype=torch.float32) / embedding_size)
+    pe = t.zeros((sequence_length, embedding_size))
+    pos = t.arange(sequence_length).unsqueeze(1)
+    pe[:, 0::2] = t.sin(
+        pos / t.pow(1000, t.arange(0, embedding_size, 2, dtype=t.float32) / embedding_size)
     )
-    pe[:, 1::2] = torch.cos(
-        pos / torch.pow(1000, torch.arange(1, embedding_size, 2, dtype=torch.float32) / embedding_size)
+    pe[:, 1::2] = t.cos(
+        pos / t.pow(1000, t.arange(1, embedding_size, 2, dtype=t.float32) / embedding_size)
     )
 
     return pe
 
 
 def pe_encode_float(x: Tensor, max_freq: float, embedding_size: int) -> Tensor:
-    pe = torch.zeros(list(x.shape) + [embedding_size], device=x.device)
+    pe = t.zeros(list(x.shape) + [embedding_size], device=x.device)
     pos = (((x + 1) / 2) * max_freq).unsqueeze(-1)
-    pe[..., 0::2] = torch.sin(
+    pe[..., 0::2] = t.sin(
         pos
-        / torch.pow(10000, torch.arange(0, embedding_size, 2, dtype=torch.float32, device=x.device) / embedding_size)
+        / t.pow(10000, t.arange(0, embedding_size, 2, dtype=t.float32, device=x.device) / embedding_size)
     )
-    pe[..., 1::2] = torch.cos(
+    pe[..., 1::2] = t.cos(
         pos
-        / torch.pow(10000, torch.arange(1, embedding_size, 2, dtype=torch.float32, device=x.device) / embedding_size)
+        / t.pow(10000, t.arange(1, embedding_size, 2, dtype=t.float32, device=x.device) / embedding_size)
     )
     return pe
 

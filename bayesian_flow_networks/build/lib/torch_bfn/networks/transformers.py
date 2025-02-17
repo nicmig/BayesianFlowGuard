@@ -33,6 +33,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+__all__ = ["GPT"]
+
 
 def gelu(x):
     return F.gelu(x, approximate="tanh")

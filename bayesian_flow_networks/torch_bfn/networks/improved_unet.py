@@ -38,9 +38,6 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
-from torch_bfn.networks.base import (
-    BFNetwork,
-)
 
 from torch_bfn.utils import sandwich
 
@@ -523,7 +520,7 @@ class QKVAttention(nn.Module):
         model.total_ops += th.DoubleTensor([matmul_ops])
 
 
-class improvedUNetModel(BFNetwork):
+class improvedUNetModel(nn.Module):
     """
     The full UNet model with attention and timestep embedding.
 
@@ -548,8 +545,8 @@ class improvedUNetModel(BFNetwork):
 
     def __init__(
         self,
-        input_adapter,
-        output_adapter,
+        #input_adapter,
+        #output_adapter,
         image_size=32,
         in_channels=3,
         model_channels=128,
@@ -569,8 +566,8 @@ class improvedUNetModel(BFNetwork):
         project_input=False,
     ):
         super().__init__()
-        self.input_adapter = input_adapter
-        self.output_adapter = output_adapter
+        #self.input_adapter = input_adapter
+        #self.output_adapter = output_adapter
 
         if num_heads_upsample == -1:
             num_heads_upsample = num_heads
@@ -724,7 +721,8 @@ class improvedUNetModel(BFNetwork):
         :return: an [N x C x ...] Tensor of outputs.
         """
         y = None
-        flat_x = self.input_adapter(data, t)
+        #flat_x = self.input_adapter(data, t)
+        flat_x = data
         x = flat_x.reshape(flat_x.size(0), self.image_size, self.image_size, self.in_channels)
         if self.project_input:
             x = self.input_projection(x)
