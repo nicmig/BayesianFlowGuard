@@ -220,6 +220,7 @@ class ContinuousBFN(nn.Module):
         gamma = 1 - post_variance
         outputs = self.cts_output_prediction(mu, time_1_flat, gamma)
         return outputs.reshape((batch, *self.dim))
+    #NOTE: Add faster sampling
 
 
 class DiscreteBFN(nn.Module):
@@ -260,22 +261,6 @@ class DiscreteBFN(nn.Module):
         self.eps = eps if eps < dtype_eps else dtype_eps
 
         self.net = net.to(self.device, self.dtype) # move BFN to device and set the right dtype
-        self.net.train()
-
-        """Assert that the network has the right dimensions
-        bs = 16 # batch size
-        test_batch = t.randn(
-            (bs, *self.dim, K), device=self.device, dtype=self.dtype
-        )
-        test_time = t.rand((bs,), device=self.device, dtype=self.dtype)
-        # We use the presence of cond_dim as a way to identify conditional models
-        if net.is_conditional_model:
-            classes = t.randint(0, net.cond_dim, (bs, 1), device=self.device)
-        else:
-            classes = None
-        
-        out = self.net(test_batch, test_time, classes)
-        assert out.shape == (bs, *self.dim, self.K)"""
 
     def _pad_to_dim(self, a: Tensor["B"]) -> Tensor["B", "1*dim"]:
         return a.view(a.shape[0], *((1,) * len(self.dim)))
@@ -290,8 +275,6 @@ class DiscreteBFN(nn.Module):
        
         # Rescale theta from [0,1] to [-1,1] range
         theta = (2 * theta) - 1        
-
-        #phi_logits = self.net(theta, time.view(-1))
         phi_logits = self.net(theta, time)
         return phi_logits
 
@@ -309,19 +292,21 @@ class DiscreteBFN(nn.Module):
 
         # the action starts here
         # a new updated loss based on a new publication https://www.biorxiv.org/content/10.1101/2024.09.24.614734v1
-        time = t.rand((x.size(0),), device=x.device, dtype=self.dtype)
-        beta_t = beta_1 * time.pow(2.0)
-        x = x.flatten(start_dim=1)
+        time = t.rand((x.size(0),), device=x.device, dtype=self.dtype).unsqueeze(-1)
+        time = (t.ones_like(x).flatten(start_dim=1) * time).reshape_as(x)
+        time = time.flatten(start_dim=1).float()
+        flat_target = x.flatten(start_dim=1)
+        beta_t = beta_1 * t.pow(time, 2.0)
         alpha_t = 2 * beta_1 * time
-        e_x = F.one_hot(x.long(), num_classes=self.K)
-        mean = beta_t.view(-1, 1, 1) * (self.K * e_x - 1)
-        std = (beta_t * self.K).view(-1, 1, 1).sqrt()
+        e_x = F.one_hot(flat_target.long(), num_classes=self.K)
+        mean = beta_t.unsqueeze(-1) * (self.K * e_x - 1)
+        std = (beta_t * self.K).sqrt().unsqueeze(-1)
         y_samples = mean + std * t.randn_like(mean)
         theta = t.softmax(y_samples, -1)
-        out_logits = self.discrete_output_dist(theta, time)
-        out_probs = t.softmax(out_logits, axis=-1)
-        diff = (e_x - out_probs).pow(2.0).sum(-1).sqrt()
-        loss = ((alpha_t.unsqueeze(-1)/2) * diff).mean(1, keepdims=True) # (batch_size, 1)
+        out_logits = self.discrete_output_dist(theta, time.unsqueeze(-1))
+        out_probs = t.softmax(out_logits.squeeze(-1), axis=-1)
+        mse_loss = (e_x - out_probs).square()
+        loss = (alpha_t / 2) * mse_loss.sum(-1)
         return loss.mean()
     # MAYBE ADD THE OLD CONTINUOUS LOSS JUST AS OPTION
     def discrete_loss(
@@ -345,7 +330,7 @@ class DiscreteBFN(nn.Module):
         beta_1 = default(beta_1, self.beta_1)
         assert beta_1 > 0.0
         assert (x >= 0).all() and (x < self.K).all(), f"x must contain class labels between 0 and {self.K}"
-
+        # PROBS NEED SOME REFINEMENt
         i = t.randint(1, n + 1, (x.size(0),)).to(x.device)
         time = (i - 1) / n
         beta = beta_1 * time.pow(2.0)
@@ -410,26 +395,28 @@ class DiscreteBFN(nn.Module):
             out_probs = t.softmax(out_logits, axis= -1)
             out_sample = t.argmax(out_probs, axis=-1)
         elif sampling_strategy == "ODE":
-            z = t.randn((batch, sample_length, self.K), **tkwargs)
-            y_0 = t.zeros((batch, sample_length, self.K), **tkwargs)
+            z = t.randn((batch, *self.dim, self.K), **tkwargs)
+            flat_z = z.flatten(start_dim=1, end_dim=3)
+            y_0 = t.zeros((batch, *self.dim, self.K), **tkwargs)
+            flat_y_0 = y_0.flatten(start_dim=1, end_dim=3)
             for i in range(n_timesteps + 1):
-                time = t.ones((batch, sample_length*self.K), **tkwargs) * (i / n_timesteps)
-                #time = t.tensor((i / n_timesteps,), **tkwargs).unsqueeze(-1)
-                #time = self._pad_to_dim(time)
-                #s = t.tensor(((i + 1) / n_timesteps,), **tkwargs)
-                s = t.ones((batch, sample_length*self.K), **tkwargs) * (i + 1) / n_timesteps
+                time = t.ones((batch, *self.dim), **tkwargs) * (i / n_timesteps)
+                flat_time = time.flatten(start_dim=1)
+                #s = t.ones((batch, *self.dim), **tkwargs) * (i + 1) / n_timesteps
+                s = (i + 1) / n_timesteps
+                #flat_s = s.flatten(start_dim=1)
                 if i == 0:
-                    theta = t.softmax(y_0, axis=-1)
+                    theta = t.softmax(flat_y_0, axis=-1)
                 else:
                     theta = t.softmax(y, axis=-1)
-                out_logits = self.discrete_output_dist(theta, time)
-                out_probs = t.softmax(out_logits, axis= -1)
-                beta_s = beta_1 * s ** 2.0
-                y = beta_s * (self.K * out_probs -1) + t.sqrt(self.K * beta_s) * z
+                out_logits = self.discrete_output_dist(theta, flat_time.unsqueeze(-1))
+                out_probs = t.softmax(out_logits.squeeze(-1), axis=-1)
+                beta_s = (beta_1 * math.pow(s, 2.0))
+                y = beta_s * ((self.K * out_probs) -1) + math.sqrt(self.K * beta_s) * flat_z
             
             theta = t.softmax(y, axis=-1)
-            out_logits = self.discrete_output_dist(theta, t.tensor((1,), **tkwargs))
-            out_probs = t.softmax(out_logits, axis=-1)
+            out_logits = self.discrete_output_dist(theta, t.ones(*flat_time.unsqueeze(-1).shape ,**tkwargs))
+            out_probs = t.softmax(out_logits.squeeze(-1), axis=-1)
             out_sample = t.argmax(out_probs, axis=-1)
 
         self.net.train()
