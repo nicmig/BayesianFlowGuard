@@ -755,7 +755,7 @@ class classicUNet(nn.Module):
             if self.K == 2:
                 out = out.reshape(out.size(0), -1, self.K)
             else:
-                out = out.output_adapter(out)
+                out = self.output_adapter(out)
         return out
 
     def get_feature_vectors(self, x, timesteps, y=None):
