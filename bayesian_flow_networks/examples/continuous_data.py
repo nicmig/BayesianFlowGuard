@@ -208,7 +208,7 @@ def main():
     )
 
     samples = model.sample(1, sigma_1=1e-3, n_timesteps=args.n_timesteps)
-    plot_samples(samples, "bayesian_flow_networks/outputs/initial_samples.png")
+    plot_samples(samples)
 
     train(
         model=model,
