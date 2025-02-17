@@ -11,10 +11,18 @@ from torch_bfn.networks import classicUNet, FourierImageInputAdapter, OutputAdap
 from torch_bfn.bfn import ContinuousBFN
 from torch_bfn.utils import str_to_torch_dtype, EMA
 
+
+
 # Define transformations - CIFAR10 images are 32x32 RGB
 transform = transforms.Compose([
     transforms.ToTensor(),
     transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+])
+
+# Define transformations - MNIST images are 28x28 grayscale
+transform_mnist = transforms.Compose([
+    transforms.ToTensor(),
+    transforms.Normalize((0.5,), (0.5,))  # Grayscale normalization
 ])
 
 def back_transform(x):
@@ -34,8 +42,20 @@ def get_CIFAR() -> DataLoader:
     testloader = DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=2)
     return trainloader
 
+def get_MNIST() -> DataLoader:
+    # Load MNIST training and test sets
+    trainset = datasets.MNIST(root='./data', train=True, download=True, transform=transform_mnist)
+    testset = datasets.MNIST(root='./data', train=False, download=True, transform=transform_mnist)
+
+    # Create data loaders
+    batch_size = 64
+    trainloader = DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=8)
+    testloader = DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=2)
+    return trainloader
+
 def dcn(x: t.Tensor) -> np.ndarray:
-    return x.squeeze(0).detach().cpu().numpy().transpose(1, 2, 0)
+    #return x.squeeze(0).detach().cpu().numpy().transpose(1, 2, 0)
+    return x.detach().cpu().numpy().transpose(1, 2, 0)
 
 
 def plot_samples(samples: t.Tensor, fpath: str = "outputs/mnist_samples.png"):
@@ -66,7 +86,7 @@ def train(
     model.to(device, dtype)
     model.train()
     opt = t.optim.AdamW(
-        model.parameters(), lr=1e-3, weight_decay=0.01, betas=(0.9, 0.98)
+        model.parameters(), lr=1e-4, weight_decay=0.01, betas=(0.9, 0.98)
     )
     ema.register(model)
     if not hasattr(train, 'epoch_losses'):
@@ -93,6 +113,16 @@ def train(
         # Calculate and print average loss for this epoch
         avg_epoch_loss = sum(train.epoch_losses[epoch]) / len(train.epoch_losses[epoch])
         print(f"Epoch {epoch+1} average loss: {avg_epoch_loss:.4f}")
+    
+        if epoch % 10 == 0:
+            assert loss is not None
+            print(loss.item())
+            samples = model.sample(
+                5,
+                sigma_1=1e-6,
+                n_timesteps=20,
+            )
+            plot_samples(samples, f"outputs/mnist_samples_{epoch:03d}.png")
 
     # At the end of training, plot the average losses
     avg_losses = [sum(epoch_loss)/len(epoch_loss) for epoch_loss in train.epoch_losses]
@@ -101,27 +131,19 @@ def train(
     plt.xlabel('Epoch')
     plt.ylabel('Average Loss')
     plt.title('Training Loss Over Time')
-    plt.savefig('outputs/training_loss.png')
+    plt.savefig('bayesian_flow_networks/outputs/training_loss.png')
     plt.close()
 
-    if epoch % 10 == 0:
-            assert loss is not None
-            print(loss.item())
-            samples = model.sample(
-                5,
-                sigma_1=1e-6,
-                n_timesteps=20,
-            ).squeeze(1)
-            plot_samples(samples, f"outputs/mnist_samples_{epoch:03d}.png")
+    
 
 
 if __name__ == "__main__":
      
-    train_loader = get_CIFAR()
+    train_loader = get_MNIST()
     device = "cuda:0"
     dtype = "float32"
-    input_adapter = FourierImageInputAdapter(input_channels=3, input_shape=[32, 32], output_height=3, add_mask=False, add_pos_feats=False)
-    output_adapter = OutputAdapter(input_height=131, output_channels=3, output_height=1)
+    input_adapter = FourierImageInputAdapter(input_channels=1, input_shape=[28, 28], output_height=1, add_mask=False, add_pos_feats=False)
+    output_adapter = OutputAdapter(input_height=129, output_channels=1, output_height=1)
 
     """net = classicUNet(
     input_adapter=input_adapter,
@@ -136,27 +158,27 @@ if __name__ == "__main__":
         input_adapter=input_adapter,
         output_adapter=output_adapter,
         embedding_dim=128,
-        input_channels=3,
+        input_channels=1,
         n_blocks=32,
         norm_groups=32,
-        image_size=32,
+        image_size=28,
     )
 
     model = ContinuousBFN(
-    dim=(3, 32, 32),
+    dim=(1, 28, 28),
     net=net,
     device_str=device,
     dtype_str=dtype
     )
 
     samples = model.sample(
-        1, sigma_1=1e-3, n_timesteps=20).squeeze(1)
+        1, sigma_1=1e-3, n_timesteps=20)
     plot_samples(samples, "bayesian_flow_networks/outputs/initial_mnist_samples.png")
 
     train(
         model=model,
         train_loader=train_loader,
-        epochs=5,
+        epochs=200,
         device_str=device,
         dtype_str=dtype,
     )
