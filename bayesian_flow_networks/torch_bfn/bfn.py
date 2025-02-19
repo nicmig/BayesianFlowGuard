@@ -111,6 +111,10 @@ class ContinuousBFN(nn.Module):
         x_min=-1.0,
         x_max=1.0,
     ) -> Tensor["B", "D"]:
+        """Prediction of the network given mu, gamma and time; x_hat(theta, t)
+        Returns:
+            Tensor["B", "D"]: Prediction for x based on the noise calculated by the network
+        """
         assert (time >= 0).all() and (time <= 1).all()
         assert mu.dim() == time.dim()
         noise = self.net(mu, time)
@@ -290,8 +294,7 @@ class DiscreteBFN(nn.Module):
             x < self.K
         ).all(), f"x must contain class labels between 0 and {self.K}"
 
-        # the action starts here
-        # a new updated loss based on a new publication https://www.biorxiv.org/content/10.1101/2024.09.24.614734v1
+        # an updated loss based on a new publication https://www.biorxiv.org/content/10.1101/2024.09.24.614734v1
         time = t.rand((x.size(0),), device=x.device, dtype=self.dtype).unsqueeze(-1)
         time = (t.ones_like(x).flatten(start_dim=1) * time).reshape_as(x)
         time = time.flatten(start_dim=1).float()
@@ -318,11 +321,8 @@ class DiscreteBFN(nn.Module):
         """Discrete-time loss for discrete data.
         Args:
             x: input data
-            cond: conditioning / class information
             beta_1: initial beta value
-            n: number of steps
-            cond_scale: scale to apply to the conditional signal
-            rescaled_phi: another lever to influence the conditioning signal       
+            n: number of steps   
 
         Returns:
             Tensor: loss of one batch
@@ -377,12 +377,13 @@ class DiscreteBFN(nn.Module):
         b1 = t.tensor((default(beta_1, self.beta_1),), **tkwargs)
         sample_length = t.prod(t.tensor(self.dim)) if isinstance(self.dim, tuple) else self.dim
         if sampling_strategy == "default":
+            #NOTE: this haven't been tested after some adjustment
             theta = t.full((batch, sample_length, self.K), 1 / self.K, **tkwargs)
             for i in range(1, n_timesteps + 1):
-                time = t.tensor(((i - 1) / n_timesteps,), **tkwargs)
-                time = self._pad_to_dim(time)
-                out_logits = self.discrete_output_dist(theta, time)
-                out_probs = t.softmax(out_logits, axis=-1)
+                time = t.ones((batch, *self.dim), **tkwargs) * (i / n_timesteps)
+                flat_time = time.flatten(start_dim=1).unsqueeze(-1)
+                out_logits = self.discrete_output_dist(theta, flat_time)
+                out_probs = t.softmax(out_logits.squeeze(-1), axis=-1)
                 out_dist = Categorical(probs=out_probs)
                 k_samples = out_dist.sample((1,)).squeeze(0)
                 alpha = b1 * ((2 * i - 1) / n_timesteps**2)
@@ -395,13 +396,14 @@ class DiscreteBFN(nn.Module):
             out_probs = t.softmax(out_logits, axis= -1)
             out_sample = t.argmax(out_probs, axis=-1)
         elif sampling_strategy == "ODE":
+            #NOTE: there is some bug
             z = t.randn((batch, *self.dim, self.K), **tkwargs)
             flat_z = z.flatten(start_dim=1, end_dim=3)
             y_0 = t.zeros((batch, *self.dim, self.K), **tkwargs)
             flat_y_0 = y_0.flatten(start_dim=1, end_dim=3)
             for i in range(n_timesteps + 1):
                 time = t.ones((batch, *self.dim), **tkwargs) * (i / n_timesteps)
-                flat_time = time.flatten(start_dim=1)
+                flat_time = time.flatten(start_dim=1).unsqueeze(-1)
                 #s = t.ones((batch, *self.dim), **tkwargs) * (i + 1) / n_timesteps
                 s = (i + 1) / n_timesteps
                 #flat_s = s.flatten(start_dim=1)
@@ -409,25 +411,15 @@ class DiscreteBFN(nn.Module):
                     theta = t.softmax(flat_y_0, axis=-1)
                 else:
                     theta = t.softmax(y, axis=-1)
-                out_logits = self.discrete_output_dist(theta, flat_time.unsqueeze(-1))
+                out_logits = self.discrete_output_dist(theta, flat_time)
                 out_probs = t.softmax(out_logits.squeeze(-1), axis=-1)
                 beta_s = (beta_1 * math.pow(s, 2.0))
                 y = beta_s * ((self.K * out_probs) -1) + math.sqrt(self.K * beta_s) * flat_z
             
             theta = t.softmax(y, axis=-1)
-            out_logits = self.discrete_output_dist(theta, t.ones(*flat_time.unsqueeze(-1).shape ,**tkwargs))
+            out_logits = self.discrete_output_dist(theta, t.ones(*flat_time.shape ,**tkwargs))
             out_probs = t.softmax(out_logits.squeeze(-1), axis=-1)
             out_sample = t.argmax(out_probs, axis=-1)
 
         self.net.train()
         return out_sample.view(n_samples, *self.dim)
-    
-
-    """def greedy_inpaint(
-            self,
-            num_steps: int = 30,
-            num_particles: int = 1024,
-            dim: int = 784,
-            beta_1: float= 2.0,
-
-    ) -> Tensor[""]"""
