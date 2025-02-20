@@ -11,11 +11,10 @@ from tqdm import tqdm
 import numpy as np
 import math
 from torch_bfn.networks import UNetVDM
-#import models as well
+from torch_bfn.utils_train import load_config, build_model_from_config
 
 
 def make_inpaint_fn(
-        params: Tensor,
         model: Callable[[Tensor], Tensor],
         num_steps: int = 100,
         num_particles: int = 1024,
@@ -50,7 +49,7 @@ def make_inpaint_fn(
             Tensor: inpainted sample from the model, of same shape as input
         """
         def cts_output_prediction(mu: Tensor, t: Tensor, gamma: float) -> Tensor:
-            noise = model(params, mu, t)
+            noise = model(mu, t)
             # maybe reshape here
             time_mask = (t < t_min)
             x_pred = (mu / (gamma + eps)) - th.sqrt((1. - gamma) / (gamma + eps)) * noise
@@ -109,20 +108,24 @@ def make_inpaint_fn(
 if __name__ == "__main__":
 
     # Load model parameters
-    model_path = "saved_models"
+    model_path = "saved_models/best_model.pt"
     if not os.path.exists(model_path):
         raise FileNotFoundError(f"Model path {model_path} does not exist")
 
-    params = th.load(model_path)
-    net = 
+    
+    # initiate model
+    cfg = load_config("configs/mnist_cts.yaml")
+    net = build_model_from_config(cfg)
+    checkpoint = th.load(model_path)
+    net.load_state_dict(checkpoint["model_state_dict"])
+    net.eval()
 
     # define dimension of sample, e.g. for a 28x28x1 image the sample dimension is 784
     sample_dimension = 784
 
     # preparing the inpainting function
     inpaint_fn = make_inpaint_fn(
-        params=params,
-        model=Unet,
+        model=net,
         num_steps=20,
         num_particles=50,
         sample_dimension=sample_dimension,
