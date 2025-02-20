@@ -26,8 +26,10 @@ from torchtyping import TensorType as Tensor
 
 T = TypeVar("T")
 
+
 def sandwich(x: Tensor):
     return x.reshape(x.size(0), -1, x.size(-1))
+
 
 def pe_encode(sequence_length: int, embedding_size: int) -> Tensor:
     """Positional encoding as described in original attention is all you need paper"""
@@ -56,6 +58,7 @@ def pe_encode_float(x: Tensor, max_freq: float, embedding_size: int) -> Tensor:
         / t.pow(10000, t.arange(1, embedding_size, 2, dtype=t.float32, device=x.device) / embedding_size)
     )
     return pe
+
 
 def copy_mod(mod: nn.Module) -> nn.Module:
     new_mod = copy.copy(mod)
