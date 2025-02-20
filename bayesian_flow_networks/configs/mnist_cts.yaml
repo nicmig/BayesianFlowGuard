@@ -1,0 +1,47 @@
+model:
+  type: "UNetVDM"
+  architecture:
+    embedding_dim: 128
+    input_channels: 1
+    n_blocks: 32
+    n_attention_heads: 1
+    attention_everywhere: False
+    norm_groups: 32
+    image_size: 28
+    dropout_prob: 0.5
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 1
+    input_shape: [28, 28]
+    output_height: 1
+    pos_embed_size: 32
+    add_mask: false
+    add_pos_feats: false
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 129
+    output_channels: 1
+    output_height: 1
+
+training:
+  dataset: "mnist"
+  batch_size: 64
+  earning_rate: 1e-4
+  device: "cuda:0"
+  dtype: "float32"
+  n_timesteps: 20
+  max_patience: 20
+
+inpainting:
+  num_steps: 20
+  num_particles: 50
+  sample_dimension: 784
+  mask_type: "checkerboard"
+
+input:
+  sample_path: "samples"
+
+output:
+  log_path: "outputs/log.txt"
+  saved_model_path: "saved_models/best_model.pt"
+  samples_output_dir: "outputs"
