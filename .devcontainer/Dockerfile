@@ -18,4 +18,4 @@ RUN if [ -n "$CUDA_VERSION" ]; then \
        conda install -y cuda -c "nvidia/label/cuda-${CUDA_VERSION}"; \
     fi
 
-RUN pip install torch torchvision numpy matplotlib einops packaging torchtyping
+RUN pip install torch torchvision numpy matplotlib einops packaging torchtyping pyyaml
