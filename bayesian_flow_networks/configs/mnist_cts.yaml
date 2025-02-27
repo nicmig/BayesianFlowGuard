@@ -25,8 +25,9 @@ model:
 
 training:
   dataset: "mnist"
-  batch_size: 64
-  earning_rate: 1e-4
+  epochs: 5
+  batch_size: 32
+  learning_rate: 0.0001
   device: "cuda:0"
   dtype: "float32"
   n_timesteps: 20
