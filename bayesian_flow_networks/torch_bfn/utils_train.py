@@ -8,7 +8,7 @@ def load_config(config_path: str) -> dict:
         config = yaml.safe_load(f)
     return config
 
-def build_model_from_config(config_file: dict):
+def build_model_from_config(config_file: str):
     """_summary_
 
     Args:
@@ -29,7 +29,7 @@ def build_model_from_config(config_file: dict):
         input_channels=ia_cfg["input_channels"],
         input_shape=ia_cfg["input_shape"],
         output_height=ia_cfg["output_height"],
-        pos_embed_size=ia_cfg.get("pos_embed_size"),
+        pos_embed_size=ia_cfg["pos_embed_size"],
         add_mask=ia_cfg["add_mask"],
         add_pos_feats=ia_cfg["add_pos_feats"]
     )
@@ -53,6 +53,7 @@ def build_model_from_config(config_file: dict):
             input_channels=arch_cfg["input_channels"],
             n_blocks=arch_cfg["n_blocks"],
             n_attention_heads=arch_cfg["n_attention_heads"],
+            attention_everywhere=["attention_everywhere"],
             norm_groups=arch_cfg["norm_groups"],
             image_size=arch_cfg["image_size"],
             dropout_prob=arch_cfg["dropout_prob"]
