@@ -1,5 +1,4 @@
 # inspired by https://github.com/instadeepai/protein-sequence-bfn/blob/main/inpaint.py
-
 import torch as th
 import torch.nn.functional as F
 from torch.distributions import Categorical
@@ -12,8 +11,9 @@ from tqdm import tqdm
 import math
 from torch_bfn.networks import UNetVDM
 from torch_bfn.utils import sandwich, str_to_torch_dtype, EMA
-from torch_bfn.utils_train import build_model_from_config
+from torch_bfn.utils_train import build_model_from_config, load_config
 import matplotlib.pyplot as plt
+import time
 import logging
 
 
@@ -24,17 +24,10 @@ def make_inpaint_fn(
         device_str: str = "cpu",
         dtype_str: str = "float32"
 ) -> Tensor["B"]:
-    """_summary_
-
-    Args:
-        params (_type_): _description_
-        model (_type_): _description_
-        num_steps (int, optional): _description_. Defaults to 100.
-        num_particles (int, optional): _description_. Defaults to 1024.
-        sample_dimension (int, optional): _description_. Defaults to 784.
+    """ Inpainting function for continuous data and Bayesian Flow Networks
 
     Returns:
-        Callable[]: _description_
+        Tensor: returns inpainted image
     """
     sigma_1 = 1e-6
     t_min = 1e-6
@@ -46,16 +39,26 @@ def make_inpaint_fn(
     tkwargs = {"device": device, "dtype": dtype}
 
     def inpaint_fn(x: Tensor, mask: Tensor) -> Tensor:
-        """_summary_
+        """
 
         Args:
-            x (Tensor): observed input (e.g. image), of shape (dim, e.g. flatten image)
+            x (Tensor): observed input (e.g. image), of shape (batch, flatten dim)
             mask (Tensor): mask of the observed input, of same shape as x
 
         Returns:
             Tensor: inpainted sample from the model, of same shape as input
         """
         def cts_output_prediction(mu: Tensor, t: Tensor, gamma: float) -> Tensor:
+            """
+
+            Args:
+                mu (Tensor): _description_
+                t (Tensor): _description_
+                gamma (float): _description_
+
+            Returns:
+                Tensor: predicted x of the model
+            """
             t = th.ones_like(mu, **tkwargs) * t
             noise = model(mu, t)
             noise = sandwich(noise)
@@ -64,10 +67,10 @@ def make_inpaint_fn(
             x_pred = th.where(time_mask, 0 * x_pred, x_pred)
             return x_pred.squeeze(-1).clip(min=x_min, max=x_max)
 
-        def step_particle(mu: Tensor, gamma: float, alpha: float, t: Tensor, post_var: float, rho: float) -> Tuple[Tensor, float, Tensor]:
+        def step_particle(mu: Tensor, gamma: float, alpha: float, t: Tensor, post_var: float, rho: float) -> Tuple[Tensor, Tensor]:
             """
             Returns:
-                Tuple[Tensor, float]: new state of mu, logit for SMC
+                Tuple[Tensor, Tensor]: new state of mu, logits for greedy SMC
             """
             x_pred = cts_output_prediction(mu, t, gamma)
             mse_loss = (x_pred - x).square()
@@ -79,6 +82,7 @@ def make_inpaint_fn(
             return mu, logits
         
         vectorized_step_particle = th.vmap(step_particle, in_dims=(0, None, None, None, None, None), randomness="different", chunk_size=500)
+
         with th.inference_mode():
             rho = 1.
             # uniform mu
@@ -102,23 +106,74 @@ def make_inpaint_fn(
             post_var = math.pow(sigma_1, 2.0)
             gamma = 1 - post_var
             output = cts_output_prediction(mu_1, 1.0, gamma)
-            return output
+            loss = ((x - output).square()).mean()
+            print("I made some nice inpaintings.")
+            return output, loss
 
     return inpaint_fn
 
+def load_samples(dataset: str):
+    if dataset == "mnist":
+        transform_mnist = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize((0.5,), (0.5,))
+        ])
+        mnist_dataset = datasets.MNIST(root='./data', train=False, download=True, transform=transform_mnist)
+        samples = DataLoader(mnist_dataset, batch_size=1, shuffle=True, num_workers=2)
+    elif dataset == "fashion":
+        fashion_transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize((0.5,), (0.5,))
+        ])
+        fashion_dataset = datasets.FashionMNIST(root='./data', train=False, download=True, transform=fashion_transform)
+        samples = DataLoader(fashion_dataset, batch_size=1, shuffle=True, num_workers=2)
+    elif dataset == "kmnist":
+        kmnist_transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize((0.5,), (0.5,))
+        ])
+        kmnist_dataset = datasets.KMNIST(root='./data', train=False, download=True, transform=kmnist_transform)
+        samples = DataLoader(kmnist_dataset, batch_size=1, shuffle=True, num_workers=2)
+    elif dataset == "cifar10":
+        transform_cifar = transforms.Compose([  
+        transforms.ToTensor(),
+        transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+        ])
+        cifar_dataset = datasets.CIFAR10(root='./data', train=False, download=True, transform=transform_cifar)
+        samples = DataLoader(cifar_dataset, batch_size=1, shuffle=False, num_workers=2)
+    elif dataset == "cifar100":
+        transform_cifar = transforms.Compose([  
+        transforms.ToTensor(),
+        transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+        ])
+        cifar100_dataset = datasets.CIFAR100(root='./data', train=False, download=True, transform=transform_cifar)
+        samples = DataLoader(cifar100_dataset, batch_size=1, shuffle=False, num_workers=2)
+    else:
+        raise ValueError("Unknown dataset. This dataset is not defined or you made a typo.")
+    return samples
+
+def back_transform(x: th.Tensor) -> th.Tensor:
+    """
+    Inverts Normalize((0.5,), (0.5,)): for input in [-1, 1] returns values in [0, 1]
+    """
+    return (x + 1) / 2
 
 if __name__ == "__main__":
 
-    print("GPU available:", th.cuda.is_available())
+    config_file_path = "bayesian_flow_networks/configs/mnist_cts.yaml"
+    print("Let's do some inpainting!")
+    start_time = time.time()
+    # load the config file
+    cfg = load_config(config_file_path)
+    cfg_inpaint = cfg["inpainting"]
     device = th.device("cuda:0" if th.cuda.is_available() else "cpu")
     # Load model parameters
-    model_path = "saved_models/best_ema_model.pt"
+    model_path = cfg["output"]["saved_model_path"]
     if not os.path.exists(model_path):
         raise FileNotFoundError(f"Model path {model_path} does not exist")
-
     
-    # initiate model
-    net = build_model_from_config("bayesian_flow_networks/configs/mnist_cts.yaml")
+    # initiate ema model
+    net = build_model_from_config(config_file_path)
     ema = EMA()
     checkpoint = th.load(model_path, weights_only=True, map_location="cpu")
     fixed_checkpoint = {k[len("net."):]: v for k, v in checkpoint.items() if k.startswith("net.")}
@@ -130,27 +185,14 @@ if __name__ == "__main__":
     # preparing the inpainting function
     inpaint_fn = make_inpaint_fn(
         model=net,
-        num_steps=25,
-        num_particles=500,
+        num_steps=cfg_inpaint["num_steps"],
+        num_particles=cfg_inpaint["num_particles"],
         device_str="cuda:0",
         dtype_str="float32"
     )
 
-    # Instead of loading from inpainted_samples directory, we load some MNIST test samples.
-    transform_mnist = transforms.Compose([
-    transforms.ToTensor(),
-    transforms.Normalize((0.5,), (0.5,))
-    ])
-    mnist_dataset = datasets.MNIST(root='./data', train=False, download=True, transform=transform_mnist)
-    samples = DataLoader(mnist_dataset, batch_size=1, shuffle=True, num_workers=2)
-
-    # Define transformations for CIFAR10
-    """transform_cifar = transforms.Compose([  
-    transforms.ToTensor(),
-    transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
-    ])
-    cifar_dataset = datasets.CIFAR10(root='./data', train=False, download=True, transform=transform_cifar)
-    samples = DataLoader(cifar_dataset, batch_size=1, shuffle=False, num_workers=2)"""
+    # load samples
+    samples = load_samples(cfg_inpaint["dataset"])
 
     # Get just one sample
     sample_batch, _ = next(iter(samples))
@@ -167,42 +209,36 @@ if __name__ == "__main__":
         mask = mask.flatten(start_dim=1)
         return mask.to(device)
     
-    # Apply mask to each sample
-    mask = create_checkerboard_mask(28, 7, 1)
-    inpainted = inpaint_fn(sample, mask)
-
+    # intitiate mask
+    mask = create_checkerboard_mask(cfg_inpaint["image_size"], cfg_inpaint["num_blocks"], batch_size=1)
+    # start inpainting
+    inpainted, loss = inpaint_fn(sample, mask)
+    end_time = time.time()
     print("Sampling completed.")
+    print(f"Inpainting completed in {(end_time - start_time):.2f} seconds.")
+    print(f"The loss for this sample is {loss:.3f}")
+    if cfg_inpaint["plotting_samples"]:
+        # reshape images to 28x28 for visualization
+        sample_img = back_transform(sample.view(cfg_inpaint["dimensions"]).permute(1, 2, 0)).cpu().numpy()
+        mask_img = mask.view(cfg_inpaint["dimensions"])[0].cpu().numpy()
+        inpainted_img = back_transform(inpainted.detach().view(cfg_inpaint["dimensions"]).permute(1, 2, 0)).cpu().numpy()
+        # create a figure with three subplots
+        fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+        # original sample
+        axes[0].imshow(sample_img, cmap='gray')
+        axes[0].set_title("Original Sample")
+        axes[0].axis("off")
+        # overlay the mask on the sample.
+        axes[1].imshow(sample_img, cmap='gray')
+        axes[1].imshow(mask_img, cmap='jet', alpha=0.5)
+        axes[1].set_title("Sample with Mask")
+        axes[1].axis("off")
+        # inpainted sample
+        axes[2].imshow(inpainted_img, cmap='gray')
+        axes[2].set_title("Inpainted Image")
+        axes[2].axis("off")
 
-    def back_transform(x: th.Tensor) -> th.Tensor:
-        """
-        Inverts Normalize((0.5,), (0.5,)): for input in [-1, 1] returns values in [0, 1]
-        """
-        return (x + 1) / 2
-
-    # Reshape images to 28x28 for visualization
-    sample_img = back_transform(sample.view(1, 28, 28).permute(1, 2, 0)).cpu().numpy()
-    mask_img = mask.view(1, 28, 28)[0].cpu().numpy()
-    inpainted_img = back_transform(inpainted.detach().view(1, 28, 28).permute(1, 2, 0)).cpu().numpy()
-
-    # Create a figure with three subplots
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
-
-    axes[0].imshow(sample_img, cmap='gray')
-    axes[0].set_title("Original Sample")
-    axes[0].axis("off")
-
-    # Overlay the mask on the sample.
-    axes[1].imshow(sample_img, cmap='gray')
-    axes[1].imshow(mask_img, cmap='jet', alpha=0.5)
-    axes[1].set_title("Sample with Mask")
-    axes[1].axis("off")
-
-    axes[2].imshow(inpainted_img, cmap='gray')
-    axes[2].set_title("Inpainted Image")
-    axes[2].axis("off")
-
-    plt.tight_layout()
-    # Save the figure
-    plt.savefig("outputs/inpainting_result.png", dpi=300, bbox_inches='tight')
-    # Close the figure to free memory
-    plt.close(fig)
+        plt.tight_layout()
+        # save the figure
+        plt.savefig("outputs/inpainting_result.png", dpi=300, bbox_inches='tight')
+        plt.close(fig)
