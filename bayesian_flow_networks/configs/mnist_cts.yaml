@@ -1,14 +1,14 @@
 model:
   type: "UNetVDM"
   architecture:
-    embedding_dim: 128
+    embedding_dim: 64
     input_channels: 1
-    n_blocks: 32
-    n_attention_heads: 1
+    n_blocks: 8
+    n_attention_heads: 4
     attention_everywhere: False
-    norm_groups: 32
+    norm_groups: 16
     image_size: 28
-    dropout_prob: 0.5
+    dropout_prob: 0.7
   input_adapter:
     type: "FourierImageInputAdapter"
     input_channels: 1
@@ -19,18 +19,18 @@ model:
     add_pos_feats: false
   output_adapter:
     type: "OutputAdapter"
-    input_height: 129
+    input_height: 65
     output_channels: 1
     output_height: 1
 
 training:
   dataset: "mnist"
-  epochs: 5
+  epochs: 200
   batch_size: 32
-  learning_rate: 0.0001
+  learning_rate: 0.0002
   device: "cuda:0"
   dtype: "float32"
-  n_timesteps: 20
+  n_timesteps: 50
   max_patience: 20
 
 inpainting:
