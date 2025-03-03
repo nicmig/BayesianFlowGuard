@@ -97,16 +97,16 @@ class EMA(object):
                 self.shadow[name] = param.data.clone()
 
     def update(self, module: nn.Module):
-        for name, param in module.named_parameters():
-            if param.requires_grad:
-                self.shadow[name].data = (
-                    1.0 - self.mu
-                ) * param.data + self.mu * self.shadow[name].data
+        with t.no_grad():
+            for name, param in module.named_parameters():
+                if param.requires_grad:
+                    self.shadow[name].data = (1.0 - self.mu) * param.data + self.mu * self.shadow[name].data
 
     def ema(self, module: nn.Module):
-        for name, param in module.named_parameters():
-            if param.requires_grad:
-                param.data.copy_(self.shadow[name].data)
+        with t.no_grad():
+            for name, param in module.named_parameters():
+                if param.requires_grad:
+                    param.data.copy_(self.shadow[name].data)
 
     def ema_copy(self, module: nn.Module) -> nn.Module:
         module_copy = copy_mod(module)
