@@ -11,9 +11,10 @@ import os
 from tqdm import tqdm
 import math
 from torch_bfn.networks import UNetVDM
-from torch_bfn.utils import sandwich, str_to_torch_dtype
+from torch_bfn.utils import sandwich, str_to_torch_dtype, EMA
 from torch_bfn.utils_train import build_model_from_config
 import matplotlib.pyplot as plt
+import logging
 
 
 def make_inpaint_fn(
@@ -35,16 +36,16 @@ def make_inpaint_fn(
     Returns:
         Callable[]: _description_
     """
-    sigma_1 = 1e-3
+    sigma_1 = 1e-6
     t_min = 1e-6
-    eps = 1e-9
+    eps = 1e-8
     x_min = -1.0
     x_max = 1.0
     device = th.device(device_str)
     dtype = str_to_torch_dtype(dtype_str)
     tkwargs = {"device": device, "dtype": dtype}
 
-    def inpaint_fn(x: Tensor, mask: Tensor,) -> Tensor:
+    def inpaint_fn(x: Tensor, mask: Tensor) -> Tensor:
         """_summary_
 
         Args:
@@ -63,16 +64,10 @@ def make_inpaint_fn(
             x_pred = th.where(time_mask, 0 * x_pred, x_pred)
             return x_pred.squeeze(-1).clip(min=x_min, max=x_max)
 
-        def step_particle(mu: Tensor, gamma: float, alpha: float, t: Tensor, post_var: float) -> Tuple[Tensor, float]:
-            """_summary_
-
-            Args:
-                y (Tensor): current state, in logit space, of shape
-                sigma_1 (float): std of input at t=1
-                t (Tensor): xx
-
+        def step_particle(mu: Tensor, gamma: float, alpha: float, t: Tensor, post_var: float, rho: float) -> Tuple[Tensor, float, Tensor]:
+            """
             Returns:
-                Tuple[Tensor, float]: new state, logit for SMC
+                Tuple[Tensor, float]: new state of mu, logit for SMC
             """
             x_pred = cts_output_prediction(mu, t, gamma)
             mse_loss = (x_pred - x).square()
@@ -80,9 +75,10 @@ def make_inpaint_fn(
             x_pred = th.where(mask==0, x, x_pred)
             std = math.sqrt((1 / (alpha + eps)))
             y = x_pred + std * th.randn_like(x_pred)
-            return y, logits
+            mu = (rho * mu + alpha * y) / (rho + alpha)
+            return mu, logits
         
-        vectorized_step_particle = th.vmap(step_particle, in_dims=(0, None, None, None, None), randomness="different")
+        vectorized_step_particle = th.vmap(step_particle, in_dims=(0, None, None, None, None, None), randomness="different", chunk_size=500)
         with th.inference_mode():
             rho = 1.
             # uniform mu
@@ -93,14 +89,14 @@ def make_inpaint_fn(
                 post_var = math.pow(sigma_1, 2.0*t)
                 gamma = 1 - post_var
                 alpha = math.pow(sigma_1, (-2.0 * (i + 1) / num_steps)) * (1 - math.pow(sigma_1, 2.0 / num_steps))
-                y, logits = vectorized_step_particle(mu, gamma, alpha, t, post_var)
+                mu, logits = vectorized_step_particle(mu, gamma, alpha, t, post_var, rho)
                 # resample particles
                 probs = F.softmax(logits, dim=0)
                 indices = Categorical(probs)
                 indices_samples = indices.sample((num_particles, ))
-
-                mu = (rho * mu + alpha * y[indices_samples]) / (rho + alpha)
+                # update rho and mu
                 rho = rho + alpha
+                mu = mu[indices_samples]
                 
             mu_1 = mu[0]
             post_var = math.pow(sigma_1, 2.0)
@@ -116,23 +112,26 @@ if __name__ == "__main__":
     print("GPU available:", th.cuda.is_available())
     device = th.device("cuda:0" if th.cuda.is_available() else "cpu")
     # Load model parameters
-    model_path = "saved_models/best_model.pt"
+    model_path = "saved_models/best_ema_model.pt"
     if not os.path.exists(model_path):
         raise FileNotFoundError(f"Model path {model_path} does not exist")
 
     
     # initiate model
     net = build_model_from_config("bayesian_flow_networks/configs/mnist_cts.yaml")
-    checkpoint = th.load(model_path)
-    net = net.to(device)
-    net.load_state_dict(checkpoint["model_state_dict"], strict=False)
+    ema = EMA()
+    checkpoint = th.load(model_path, weights_only=True, map_location="cpu")
+    fixed_checkpoint = {k[len("net."):]: v for k, v in checkpoint.items() if k.startswith("net.")}
+    ema.load_state_dict(fixed_checkpoint)
+    net = ema.ema_copy(net)
+    net.to(device)
     net.eval()
 
     # preparing the inpainting function
     inpaint_fn = make_inpaint_fn(
         model=net,
-        num_steps=30,
-        num_particles=200,
+        num_steps=25,
+        num_particles=500,
         device_str="cuda:0",
         dtype_str="float32"
     )
@@ -143,28 +142,33 @@ if __name__ == "__main__":
     transforms.Normalize((0.5,), (0.5,))
     ])
     mnist_dataset = datasets.MNIST(root='./data', train=False, download=True, transform=transform_mnist)
-    samples = DataLoader(mnist_dataset, batch_size=1, shuffle=False, num_workers=2)
+    samples = DataLoader(mnist_dataset, batch_size=1, shuffle=True, num_workers=2)
+
+    # Define transformations for CIFAR10
+    """transform_cifar = transforms.Compose([  
+    transforms.ToTensor(),
+    transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+    ])
+    cifar_dataset = datasets.CIFAR10(root='./data', train=False, download=True, transform=transform_cifar)
+    samples = DataLoader(cifar_dataset, batch_size=1, shuffle=False, num_workers=2)"""
+
     # Get just one sample
     sample_batch, _ = next(iter(samples))
     sample_batch = sample_batch.to(device)
     # Flatten the sample to match the expected input shape (removing batch dimension)
     sample = sample_batch.flatten(start_dim=1)
     
-    # Create a checkerboard mask
-    def create_checkerboard_mask(size):
-        # Get dimensions
-        batch_size, sample_dim = size
-        h = w = int(math.sqrt(sample_dim))
-        # Create a 2D checkerboard pattern
-        checkerboard = th.zeros(h, w)
-        checkerboard[::2, ::2] = 1.0
-        checkerboard[1::2, 1::2] = 1.0
-        # Reshape to match the flattened input
-        mask = checkerboard.view(-1).repeat(batch_size, 1)
+    def create_checkerboard_mask(image_size, num_blocks, batch_size, channels=1):
+        block_len = int(image_size // num_blocks)
+        mask = th.ones((batch_size, channels, num_blocks, num_blocks))
+        mask[:,:,1::2,::2] = 0.
+        mask[:,:,::2,1::2] = 0.
+        mask = mask.repeat_interleave(repeats=block_len,dim=2).repeat_interleave(repeats=block_len,dim=3)
+        mask = mask.flatten(start_dim=1)
         return mask.to(device)
     
     # Apply mask to each sample
-    mask = create_checkerboard_mask(sample.shape)
+    mask = create_checkerboard_mask(28, 7, 1)
     inpainted = inpaint_fn(sample, mask)
 
     print("Sampling completed.")
@@ -176,9 +180,9 @@ if __name__ == "__main__":
         return (x + 1) / 2
 
     # Reshape images to 28x28 for visualization
-    sample_img = back_transform(sample.view(28, 28)).cpu().numpy()
-    mask_img = mask.view(28, 28).cpu().numpy()
-    inpainted_img = back_transform(inpainted.detach().view(28, 28)).cpu().numpy()
+    sample_img = back_transform(sample.view(1, 28, 28).permute(1, 2, 0)).cpu().numpy()
+    mask_img = mask.view(1, 28, 28)[0].cpu().numpy()
+    inpainted_img = back_transform(inpainted.detach().view(1, 28, 28).permute(1, 2, 0)).cpu().numpy()
 
     # Create a figure with three subplots
     fig, axes = plt.subplots(1, 3, figsize=(15, 5))
