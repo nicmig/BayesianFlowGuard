@@ -34,15 +34,19 @@ training:
   max_patience: 20
 
 inpainting:
+  dataset: "kmnist"
   num_steps: 20
   num_particles: 50
-  sample_dimension: 784
+  image_size: 28
+  dimensions: [1, 28, 28]
+  num_blocks: 7 # image size has to be divideable by this
   mask_type: "checkerboard"
+  plotting_samples: True
 
 input:
   sample_path: "samples"
 
 output:
   log_path: "outputs/log.txt"
-  saved_model_path: "saved_models/best_model.pt"
+  saved_model_path: "saved_models/best_ema_model.pt"
   samples_output_dir: "outputs"
