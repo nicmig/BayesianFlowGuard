@@ -1,0 +1,24 @@
+model:
+  type: "UNetVDM"
+  architecture:
+    embedding_dim: 128
+    input_channels: 3
+    n_blocks: 32
+    n_attention_heads: 1
+    attention_everywhere: False
+    norm_groups: 32
+    image_size: 32
+    dropout_prob: 0.1
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 3
+    input_shape: [32, 32]
+    output_height: 3
+    pos_embed_size: 32
+    add_mask: false
+    add_pos_feats: false
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 131
+    output_channels: 3
+    output_height: 1
