@@ -97,7 +97,7 @@ def train(
     
     for epoch in range(epochs):
         loss = None
-        pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}")
+        pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}", disable=True)
         for batch in pbar:
             X, _ = batch
             X = X.to(device, dtype)
