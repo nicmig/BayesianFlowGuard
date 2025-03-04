@@ -107,7 +107,7 @@ def make_inpaint_fn(
             gamma = 1 - post_var
             output = cts_output_prediction(mu_1, 1.0, gamma)
             loss = ((x - output).square()).mean()
-            print("I made some nice inpaintings.")
+            #print("I made some nice inpaintings.")
             return output, loss
 
     return inpaint_fn
@@ -158,6 +158,15 @@ def back_transform(x: th.Tensor) -> th.Tensor:
     """
     return (x + 1) / 2
 
+def create_checkerboard_mask(image_size, num_blocks, batch_size, channels=1):
+        block_len = int(image_size // num_blocks)
+        mask = th.ones((batch_size, channels, num_blocks, num_blocks))
+        mask[:,:,1::2,::2] = 0.
+        mask[:,:,::2,1::2] = 0.
+        mask = mask.repeat_interleave(repeats=block_len,dim=2).repeat_interleave(repeats=block_len,dim=3)
+        mask = mask.flatten(start_dim=1)
+        return mask.to(device)
+
 if __name__ == "__main__":
 
     config_file_path = "bayesian_flow_networks/configs/mnist_cts.yaml"
@@ -193,30 +202,28 @@ if __name__ == "__main__":
 
     # load samples
     samples = load_samples(cfg_inpaint["dataset"])
-
     # Get just one sample
-    sample_batch, _ = next(iter(samples))
-    sample_batch = sample_batch.to(device)
+    """sample_batch, _ = next(iter(samples))
+    sample_batch = sample_batch.to(device)"""
     # Flatten the sample to match the expected input shape (removing batch dimension)
-    sample = sample_batch.flatten(start_dim=1)
-    
-    def create_checkerboard_mask(image_size, num_blocks, batch_size, channels=1):
-        block_len = int(image_size // num_blocks)
-        mask = th.ones((batch_size, channels, num_blocks, num_blocks))
-        mask[:,:,1::2,::2] = 0.
-        mask[:,:,::2,1::2] = 0.
-        mask = mask.repeat_interleave(repeats=block_len,dim=2).repeat_interleave(repeats=block_len,dim=3)
-        mask = mask.flatten(start_dim=1)
-        return mask.to(device)
+    #sample = sample_batch.flatten(start_dim=1)
     
     # intitiate mask
     mask = create_checkerboard_mask(cfg_inpaint["image_size"], cfg_inpaint["num_blocks"], batch_size=1)
+    inpainted_samples = []
+    total_loss = 0.
     # start inpainting
-    inpainted, loss = inpaint_fn(sample, mask)
+    pbar = tqdm(samples)
+    for sample in pbar:
+        X, _ = sample
+        X = X.to(device)
+        inpainted, loss = inpaint_fn(X.flatten(start_dim=1), mask)
+        inpainted_samples.append(inpainted)
+        total_loss += loss
     end_time = time.time()
     print("Sampling completed.")
     print(f"Inpainting completed in {(end_time - start_time):.2f} seconds.")
-    print(f"The loss for this sample is {loss:.3f}")
+    print(f"The loss for this sample is {(total_loss/len(inpainted_samples)):.4f}")
     if cfg_inpaint["plotting_samples"]:
         # reshape images to 28x28 for visualization
         sample_img = back_transform(sample.view(cfg_inpaint["dimensions"]).permute(1, 2, 0)).cpu().numpy()
