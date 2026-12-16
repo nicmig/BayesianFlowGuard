@@ -1,0 +1,64 @@
+model:
+  type: "UNetVDM"
+  architecture:
+    embedding_dim: 64
+    channels: 3
+    n_blocks: 8
+    n_attention_heads: 4
+    attention_everywhere: False
+    use_mid_attention: False
+    norm_groups: 32
+    image_size: 128
+    dropout_prob: 0.5
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 3
+    input_shape: [128, 128]
+    output_height: 3
+    pos_embed_size: 32
+    add_mask: False
+    add_pos_feats: False
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 67
+    output_channels: 3
+    output_height: 1
+
+data:
+  modality: "time_series"
+  source: "file"
+  transform: "gaf"
+  train_path: "data/bearing_data/processed_semantic_shift_2k_128/id_train.npy"
+  validation_path: "data/bearing_data/processed_semantic_shift_2k_128/id_validation.npy"
+  calibration_path: "data/bearing_data/processed_semantic_shift_2k_128/id_calibration.npy"
+  window_size: 128
+  stride: 128
+
+training:
+  dataset: "paderborn_semantic_shift_gaf"
+  epochs: 200
+  batch_size: 16
+  eval_batch_size: 32
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  device: "cuda:0"
+  dtype: "float32"
+  n_timesteps: 100
+  max_patience: 20
+  sigma_1: 0.001
+  min_loss_var: -1
+  num_workers: 4
+
+inpainting:
+  modeltype: "ema"
+  num_steps: 100
+  num_particles: 200
+  dimensions: [3, 128, 128]
+  num_blocks: 8
+  mask_type: "checkerboard"
+
+output:
+  saved_model_path: "saved_models/paderborn_semantic_shift_unetVDM.pt"
+  transform_path: "saved_models/paderborn_semantic_shift_unetVDM_transform.pt"
+  samples_output_dir: "outputs"
+  model: "unetVDM"

@@ -1,0 +1,7 @@
+**/*.egg-info
+**/__pycache__
+**/outputs
+**/data
+**/saved_models
+**/venv
+**/docs

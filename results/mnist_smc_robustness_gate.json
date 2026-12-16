@@ -1,0 +1,15 @@
+{
+  "primary_mean_auroc": 0.9293555555555556,
+  "primary_min_auroc": 0.8679,
+  "id_control_max_absolute_deviation_from_chance": 0.0776,
+  "factor_min_auroc": 0.7130000000000001,
+  "cross_seed_min_auroc": 0.8622000000000001,
+  "criteria": {
+    "primary_mean_auroc_at_least": 0.8,
+    "every_primary_auroc_above_chance": true,
+    "id_control_absolute_deviation_at_most": 0.1,
+    "every_reasonable_factor_auroc_above_chance": true,
+    "every_cross_seed_auroc_above_chance": true
+  },
+  "passed": true
+}

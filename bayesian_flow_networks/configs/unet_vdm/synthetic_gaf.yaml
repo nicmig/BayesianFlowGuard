@@ -1,0 +1,66 @@
+model:
+  type: "UNetVDM"
+  architecture:
+    embedding_dim: 32
+    channels: 1
+    n_blocks: 4
+    n_attention_heads: 4
+    attention_everywhere: False
+    norm_groups: 32
+    image_size: 32
+    dropout_prob: 0.1
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 1
+    input_shape: [32, 32]
+    output_height: 1
+    pos_embed_size: 32
+    add_mask: False
+    add_pos_feats: False
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 33
+    output_channels: 1
+    output_height: 1
+
+data:
+  modality: "time_series"
+  source: "synthetic"
+  transform: "gaf"
+  window_size: 32
+  stride: 32
+  channels: 1
+  num_train: 128
+  num_validation: 32
+  num_calibration: 32
+  noise_std: 0.05
+  seed: 7
+
+training:
+  dataset: "synthetic_gaf"
+  epochs: 3
+  batch_size: 16
+  eval_batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.01
+  device: "cuda:0"
+  dtype: "float32"
+  n_timesteps: 20
+  max_patience: 3
+  sigma_1: 0.001
+  min_loss_var: -1
+  num_workers: 0
+
+inpainting:
+  modeltype: "ema"
+  num_steps: 20
+  num_particles: 20
+  dimensions: [1, 32, 32]
+  num_blocks: 4
+  mask_type: "checkerboard"
+
+output:
+  saved_model_path: "saved_models/synthetic_gaf_smoke.pt"
+  transform_path: "saved_models/synthetic_gaf_smoke_transform.pt"
+  samples_output_dir: "outputs"
+  model: "unetVDM"

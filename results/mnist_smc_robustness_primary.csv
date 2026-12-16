@@ -1,0 +1,7 @@
+ood_dataset,score,auroc_mean,auroc_std,auprc_mean,fpr95_mean,n_runs
+fashionmnist,combined,0.9678,0.0078,0.9636,0.1444,9
+fashionmnist,final_reconstruction_mse,0.9516,0.0056,0.9532,0.2167,9
+fashionmnist,negative_total_log_evidence,0.9850,0.0045,0.9861,0.0922,9
+kmnist,combined,0.8909,0.0133,0.8959,0.5111,9
+kmnist,final_reconstruction_mse,0.9416,0.0079,0.9430,0.2578,9
+kmnist,negative_total_log_evidence,0.9674,0.0020,0.9702,0.1956,9

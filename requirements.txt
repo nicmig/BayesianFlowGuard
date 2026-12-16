@@ -1,0 +1,32 @@
+# Core dependencies
+torch>=1.6
+torchvision
+numpy
+scipy
+
+# BFN specific
+einops>=0.4
+beartype
+torchtyping
+packaging
+
+# Data processing
+pandas
+pyarrow
+
+# Visualization
+matplotlib
+
+# Configuration
+pyyaml
+tqdm
+
+# ML metrics (ROC/AUC for OOD evaluation)
+scikit-learn
+
+# Jupyter (optional, for examples)
+jupyter
+
+# Build tools (for potential future compilation)
+cmake
+ninja

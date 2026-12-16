@@ -1,0 +1,62 @@
+model:
+  type: "UNetVDM"
+  architecture:
+    embedding_dim: 64
+    channels: 1
+    n_blocks: 8
+    n_attention_heads: 4
+    attention_everywhere: False
+    norm_groups: 32
+    image_size: 28
+    dropout_prob: 0.5
+
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 1
+    input_shape: [28, 28]
+    output_height: 1
+    pos_embed_size: 32
+    add_mask: False
+    add_pos_feats: False
+    
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 65
+    output_channels: 1
+    output_height: 1
+
+training:
+  dataset: "mnist"
+  epochs: 200
+  batch_size: 64
+  eval_batch_size: 128
+  learning_rate: 0.001
+  weight_decay: 0.01
+  device: "cuda:0"
+  dtype: "float32"
+  n_timesteps: 100
+  max_patience: 20
+  sigma_1: 0.001
+  min_loss_var: -1
+  quantize_bins: 256
+  num_workers: 8
+
+inpainting:
+  modeltype: "ema"
+  dataset: "kmnist" # "mnist" "fashion" "kmnist"
+  num_steps: 100
+  num_particles: 200
+  image_size: 28
+  dimensions: [1, 28, 28]
+  num_blocks: 7 # image size has to be dividable by this
+  mask_type: "checkerboard"
+  plotting_samples: True
+
+input:
+  sample_path: "samples"
+
+output:
+  log_path: "outputs/log_unetVDM_mnist.txt"
+  saved_model_path: "saved_models/best_ema_model_unetVDM_mnist.pt"
+  samples_output_dir: "outputs"
+  model: "unetVDM"

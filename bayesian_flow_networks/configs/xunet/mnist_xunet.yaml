@@ -1,0 +1,58 @@
+model:
+  type: "XUnet"
+  architecture:
+    dim: 128                        # base channels
+    channels: 1                    
+    image_size: 28                 # MNIST
+    dim_mults: [2, 4]              # 2 stages: 28x28 (64ch) -> 14x14 (128ch) -> 7x7 (256ch)
+    num_blocks_per_stage: [2, 2]   # deeper at lower resolution
+    num_self_attn_per_stage: [1, 2]  # attention only at 14x14 and below (cheap, captures global digit structure)
+    nested_unet_depths: [ 0, 0]
+    attn_heads: [4, 4]
+    attn_dim_head: 32
+    use_convnext: true             # ConvNext blocks, more stable than ResNet
+
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 1
+    input_shape: [28, 28]
+    output_height: 1
+    add_pos_feats: False
+  
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 784
+    output_channels: 1
+    output_height: 1
+
+training:
+  dataset: "mnist"
+  epochs: 100
+  batch_size: 256                  
+  eval_batch_size: 256
+  learning_rate: 0.0001
+  weight_decay: 0.01
+  device: "cuda:0"
+  dtype: "float32"
+  n_timesteps: 50                  # sampling steps for the sample grid saved on improvement
+  max_patience: 30                 # give the eval loss room to fluctuate
+  sigma_1: 0.03                 
+  min_loss_var: -1                 # optional clamp on the loss denominator to soften late-t penalty (-1 = off, official default)
+  quantize_bins: 16               # quantize [-1,1] inputs, as in cnt_data_xunet.py
+  num_workers: 8
+
+inpainting:
+  modeltype: "ema"
+  dataset: "mnist"
+  num_steps: 20
+  num_particles: 200
+  image_size: 28
+  dimensions: [1, 28, 28]
+  num_blocks: 14                   # image size has to be divisible by this
+  mask_type: "checkerboard"
+  plotting_samples: False
+
+output:
+  log_path: "outputs/log_xunet_mnist.txt"
+  saved_model_path: "saved_models/best_ema_model_xunet_mnist.pt"
+  samples_output_dir: "outputs"

@@ -1,0 +1,59 @@
+model:
+  type: "UNetVDM"
+  architecture:
+    embedding_dim: 128
+    channels: 3
+    n_blocks: 32
+    n_attention_heads: 1
+    attention_everywhere: False
+    norm_groups: 32
+    image_size: 32
+    dropout_prob: 0.1
+
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 3
+    input_shape: [32, 32]
+    output_height: 3
+    pos_embed_size: 32
+    add_mask: False
+    add_pos_feats: False
+
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 131
+    output_channels: 3
+    output_height: 1
+
+training:
+  dataset: "cifar"
+  epochs: 300
+  batch_size: 64
+  eval_batch_size: 64
+  learning_rate: 0.0005
+  weight_decay: 0.01
+  device: "cuda:1"
+  dtype: "float32"
+  n_timesteps: 50
+  max_patience: 30
+  sigma_1: 0.001
+  min_loss_var: -1
+  quantize_bins: 256
+  num_workers: 8
+
+inpainting:
+  modeltype: "ema"
+  dataset: "cifar10"
+  num_steps: 30
+  num_particles: 10
+  image_size: 32
+  dimensions: [3, 32, 32]
+  num_blocks: 8 # image size has to be divideable by this
+  mask_type: "checkerboard"
+  plotting_samples: True
+
+output:
+  log_path: "outputs/log.txt"
+  saved_model_path: "saved_models/cifar10_256c_ema.pt"
+  samples_output_dir: "outputs"
+  model: "unetVDM"

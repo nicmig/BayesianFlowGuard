@@ -1,0 +1,60 @@
+model:
+  type: "XUnet"
+  architecture:
+    dim: 128                       
+    channels: 3                    # RGB
+    image_size: 32                 # CIFAR-10
+    dim_mults: [1, 2, 4]           # 3 stages: 32x32 (64ch) -> 16x16 (128ch) -> 8x8 (256ch)
+    num_blocks_per_stage: [2, 4, 6]  # deeper at lower resolution
+    num_self_attn_per_stage: [0, 1, 2]  # no attention at 32x32 (expensive); at 16x16 and 8x8
+    nested_unet_depths: [0, 0, 0]
+    attn_heads: [0, 4, 8]
+    attn_dim_head: 32
+    use_convnext: true
+
+  input_adapter:
+    type: "FourierImageInputAdapter"
+    input_channels: 3
+    input_shape: [32, 32]
+    output_height: 3
+    add_pos_feats: False
+  
+  output_adapter:
+    type: "OutputAdapter"
+    input_height: 3072
+    output_channels: 3
+    output_height: 1
+
+training:
+  dataset: "cifar"
+  epochs: 1000
+  batch_size: 128                   
+  eval_batch_size: 512
+  learning_rate: 0.0002            
+  weight_decay: 0.01
+  device: "cuda:1"
+  dtype: "float32"
+  n_timesteps: 50
+  max_patience: 50                 
+  sigma_1: 1.0e-3                  
+  min_loss_var: -1                 # optional clamp on the loss denominator to soften late-t penalty (-1 = off, official default)
+  quantize_bins: 256
+  num_workers: 8
+
+
+inpainting:
+  modeltype: "ema"
+  dataset: "cifar10"
+  num_steps: 50
+  num_particles: 30
+  image_size: 32
+  dimensions: [3, 32, 32]
+  num_blocks: 8                    # image size has to be divisible by this
+  mask_type: "checkerboard"
+  plotting_samples: False
+
+output:
+  log_path: "outputs/log_xunet_cifar.txt"
+  # NOTE: overwrites the previous undertrained dim=128 checkpoint of the same name
+  saved_model_path: "saved_models/best_ema_model_xunet_cifar.pt"
+  samples_output_dir: "outputs"
