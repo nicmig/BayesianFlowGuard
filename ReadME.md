@@ -1,10 +1,12 @@
 # BayesianFlowGuard
 
-BayesianFlowGuard is a PyTorch framework for **Bayesian Flow Networks (BFNs), continuous-data sequential Monte Carlo (SMC) inpainting, and out-of-distribution (OOD) detection**. This release contains the MNIST implementation, evaluation workflows, and result figures.
+BayesianFlowGuard is a PyTorch framework for **Bayesian Flow Networks (BFNs)** that also includes **continuous-data sequential Monte Carlo (SMC) inpainting, and out-of-distribution (OOD) detection**. This release contains the MNIST implementation, evaluation workflows for the OOD detection, and result figures.
+
+First of all, this repo is an implementation of BFNs based on previous implementation but with different modifications like the integration of different inference solvers or the continuous-data SMC inpainting. Second, it tests BFNs for OOD detection using the SMC inpainting process.
 
 The central idea is to hide part of an input, reconstruct it with particles, and measure its agreement with a BFN trained only on in-distribution (ID) data. Particle weights and their temporal evolution provide a signal related to particle filtering for fault detection.
 
-## Features
+## Features in this repo
 
 - Continuous-time BFN training for data in `[-1, 1]`, with UNetVDM and XUnet backbones.
 - Standard Bayesian-update sampling and ODE inference. The SDE path is experimental and is not used for OOD evaluation.
@@ -35,7 +37,7 @@ deviation = abs((value - ID_median) / (1.4826 * ID_MAD + epsilon))
 deviation = min(deviation, 5)
 ```
 
-A feature score averages its deviations over time. The combined score averages all four features over time. Thresholds are fitted on a separate ID calibration subset; OOD labels are used only for evaluation.
+A feature score averages its deviations over time. The combined score averages all four features over time. Thresholds are fitted on a separate ID calibration subset. OOD labels are used only for evaluation.
 
 ![Non-greedy SMC particle evolution](assets/mnist_smc_particle_evolution.gif)
 
@@ -150,6 +152,10 @@ bayesian_flow_networks/
 assets/                      # Published figures and animation
 results/                     # Compact result snapshots
 ```
+
+## Upcoming extension
+
+Next, we want to test it on the ICONIC-444 dataset and compare it to the OOD detection methods they tested. Finally, we want to see how it performs on time-series data instead of image data. There, we want to use some data from bearing failures.
 
 ## References
 
